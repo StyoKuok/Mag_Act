@@ -200,6 +200,7 @@ function createMesh() {
       $("error").textContent =
         "Unable to decode Blender meshes. Use a current browser with gzip streams.";
     });
+  const currentPose = () => state;
   function surface(w, h) {
     const canvas = document.createElement("canvas");
     canvas.width = w;
@@ -208,7 +209,8 @@ function createMesh() {
     const image = ctx.createImageData(w, h),
       depth = new Float32Array(w * h);
     let previous = "";
-    return (target, camera, bath, dish, types) => {
+    return (target, camera, bath, dish, types, poseOverride) => {
+      const state = poseOverride ?? currentPose();
       const yaw = state.yaw,
         ca = Math.cos(yaw),
         sa = Math.sin(yaw);
@@ -318,5 +320,5 @@ function createMesh() {
       if (!bathOnly) bot(target, camera, false, true);
     } else close(target, camera, false, false);
   }
-  return { render, bath: (target, camera) => render(target, camera, true, true), robot: (target, camera) => bot(target, camera, false, true) };
+  return { render, bath: (target, camera) => render(target, camera, true, true), robot: (target, camera, pose) => bot(target, camera, false, true, undefined, pose) };
 }

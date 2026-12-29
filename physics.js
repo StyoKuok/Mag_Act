@@ -123,16 +123,21 @@ const Lab = (() => {
         for (let i = 0; i < 3; i++) v[i] += A[3 * j + i] * J[j];
       return v;
     }
-    function observe(state, I) {
+    function observe(state, I, disturbance) {
       const { x, y, yaw, vx, vy, w } = state;
       const z = state.z ?? 0,
         A = map(x, y, z),
         B = field(A, I),
         h = 1e-5;
+      // Uniform external bias changes torque, while winding gain also
+      // scales the spatial derivatives. Hold both fixed during each step.
+      if (disturbance)
+        for (let k = 0; k < 3; k++)
+          B[k] = disturbance.gain * B[k] + disturbance.bias[k];
       function diff(dx, dy, dz = 0) {
         const p = field(map(x + dx, y + dy, z + dz), I),
           q = field(map(x - dx, y - dy, z - dz), I);
-        return p.map((val, i) => (val - q[i]) / (2 * h));
+        return p.map((val, i) => ((disturbance?.gain ?? 1) * (val - q[i])) / (2 * h));
       }
       const dx = diff(h, 0),
         dy = diff(0, h);
@@ -195,8 +200,8 @@ const Lab = (() => {
         torque: tau - rotational * w,
       };
     }
-    function step(state, I, dt = 0.005) {
-      const a = observe(state, I),
+    function step(state, I, dt = 0.005, disturbance) {
+      const a = observe(state, I, disturbance),
         c = linear,
         drag = mass / c,
         decay = Math.exp(-dt / drag);

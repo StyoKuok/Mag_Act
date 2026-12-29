@@ -42,6 +42,8 @@ const Planning = (() => {
     star: "RRT*",
     prm: "PRM · KD-tree",
     dwa: "A* + DWA",
+    mpc: "A* + MPC",
+    timed: "Space-time A*",
   };
   function random(seed) {
     let x = seed >>> 0;
@@ -155,6 +157,9 @@ const Planning = (() => {
       );
     const m = { square: env === "Square", obs: [], start, goal, env, seed };
     const wall = (...args) => m.obs.push(obstacle(...args));
+    if (env === "Passage") {
+      for (const side of [-1, 1]) wall("Box", 0, side * 12, 4, 16);
+    }
     if (env === "Maze") {
       wall("Box", -6, -7, 2, 21);
       wall("Box", 6, 7, 2, 21);
@@ -236,7 +241,7 @@ const Planning = (() => {
     for (let n = node; n; n = n.parent) path.push(n.p);
     return path.reverse();
   }
-  function graph(m, method, neighbors, visible, events) {
+  function graph(m, method, neighbors, visible, events, stats) {
     const queue = new Queue(),
       best = new Map(),
       closed = new Set();
@@ -260,6 +265,7 @@ const Planning = (() => {
       if (closed.has(n.key) || best.get(n.key) < n.g) continue;
       closed.add(n.key);
       if (!dist(n.p, m.goal)) return trace(n);
+      stats.expanded++;
       for (const p of neighbors(n.p)) {
         if (closed.has(p.join())) continue;
         const parent =
@@ -271,7 +277,7 @@ const Planning = (() => {
     }
     return [];
   }
-  function grid(m, method, pad, events) {
+  function grid(m, method, pad, events, stats) {
     const step = m.volume ? 2 : 0.8,
       visible = (a, b) => edge(m, a, b, pad);
     function neighbors(p) {
@@ -299,18 +305,18 @@ const Planning = (() => {
         }
       return list;
     }
-    return graph(m, method, neighbors, visible, events);
+    return graph(m, method, neighbors, visible, events, stats);
   }
 
   const KD =
     typeof module !== "undefined"
       ? require("./kdTree.js").kdTree
-      : window.kdTree;
+      : globalThis.kdTree;
   const samplePoint = (m, rng) =>
     m.volume
       ? V.half.map((h) => h * (2 * rng() - 1))
       : [48 * rng() - 24, 48 * rng() - 24];
-  function roadmap(m, pad, rng, events) {
+  function roadmap(m, pad, rng, events, stats) {
     const points = [m.start, m.goal];
     for (let i = 0; i < 14000 && points.length < (m.volume ? 1400 : 470); i++) {
       const p = samplePoint(m, rng);
@@ -327,9 +333,9 @@ const Planning = (() => {
         events.push([p, q, "roadmap"]);
       }
     }
-    return graph(m, "prm", (p) => links.get(p), null, events);
+    return graph(m, "prm", (p) => links.get(p), null, events, stats);
   }
-  function treePlan(m, pad, rng, star, events) {
+  function treePlan(m, pad, rng, star, events, stats) {
     const root = { p: m.start, g: 0, kids: new Set() },
       nodes = [root];
     const lookup = new Map([[root.p, root]]);
@@ -381,6 +387,7 @@ const Planning = (() => {
       lookup.set(p, n);
       tree.insert(p);
       nodes.push(n);
+      stats.expanded++;
       events.push([n.parent.p, p, "grow"], ...changes);
       if (!star && dist(p, m.goal) <= step && edge(m, p, m.goal, pad)) break;
     }
@@ -401,6 +408,91 @@ const Planning = (() => {
     }
     return path;
   }
+  // Space-time A* follows the position + time state and wait action of
+  // PythonRobotics, with continuous geometry and a speed-dependent clock.
+  const interval = (map, speed) => (map.volume ? 2 : 1.6) / speed;
+  function timedSearch(map, pad, speed, events, stats) {
+    const moving = map.obs.filter((o) => o.travel),
+      fixed = { ...map, obs: map.obs.filter((o) => !o.travel) };
+    const h = map.volume ? 2 : 1.6,
+      dt = interval(map, speed);
+    const dirs = map.start.flatMap((_, i) =>
+      [-1, 1].map((s) => map.start.map((_, j) => (i === j ? s : 0))),
+    );
+    if (moving.length) dirs.push(map.start.map(() => 0));
+    const queue = new Queue(),
+      seen = new Set();
+    const cost = (p) =>
+      Math.max(
+        0,
+        Math.ceil(
+          p.reduce((s, x, i) => s + Math.abs(x - map.goal[i]), 0) / h - 1e-8,
+        ) - 1,
+      );
+    const start = {
+      p: map.start,
+      ix: map.start.map(() => 0),
+      tick: 0,
+      score: 0,
+    };
+    queue.push(start);
+    const key = (p, n) => p.join() + (moving.length ? "@" + n : "");
+    seen.add(key(start.p, 0));
+    const pieces = Math.max(1, Math.ceil(dt / 0.06));
+    const guard = moving.length
+      ? ((speed + Math.max(...moving.map((o) => 0.68 * o.travel))) * dt) /
+        (2 * pieces)
+      : 0;
+    while (queue.data.length) {
+      const node = queue.pop();
+      if (dist(node.p, map.goal) < 1e-8) return trace(node);
+      if (stats.expanded >= 16000) {
+        stats.note = "Space-time search budget reached.";
+        return [];
+      }
+      const tick = node.tick + 1;
+      if (tick * dt > 60) continue;
+      stats.expanded++;
+      const candidates = dirs.map((d) => {
+        const ix = node.ix.map((x, i) => x + d[i]);
+        return { ix, p: ix.map((x, i) => +(map.start[i] + x * h).toFixed(9)) };
+      });
+      if (dist(node.p, map.goal) <= h + 1e-9)
+        candidates.unshift({ p: map.goal });
+      for (const { p, ix } of candidates) {
+        const id = key(p, tick);
+        if (seen.has(id) || !edge(fixed, node.p, p, pad)) continue;
+        let safe = true;
+        if (moving.length)
+          for (let j = 0; j <= pieces; j++) {
+            const f = j / pieces,
+              q = node.p.map((x, i) => x + f * (p[i] - x));
+            const time = (node.tick + f) * dt;
+            if (
+              moving.some(
+                (o) =>
+                  (map.volume ? V.gap(o, q, time) : gap(o, q, time)) <=
+                  pad + guard,
+              )
+            ) {
+              safe = false;
+              break;
+            }
+          }
+        if (!safe) continue;
+        seen.add(id);
+        events.push([
+          node.p,
+          p,
+          dist(node.p, p) < 1e-8 ? "wait" : "grow",
+          node.tick,
+          tick,
+        ]);
+        queue.push({ p, ix, tick, parent: node, score: tick + cost(p) });
+      }
+    }
+    return [];
+  }
   // The final tree is a snapshot of the accepted parent for every
   // discovered vertex, including the open frontier at termination.
   function treeAt(events, end = events.length) {
@@ -413,32 +505,55 @@ const Planning = (() => {
         roadmap.push(event);
         continue;
       }
-      const id = event[1].join();
+      const id = event[1].join() + (event.length > 3 ? "@" + event[4] : "");
       if (parents.has(id)) replaced.push(parents.get(id));
       parents.set(id, event);
     }
     return { parents, replaced, roadmap };
   }
-  function plan(m, method, pad) {
+  function plan(m, method, pad, speed = 2.5) {
     const events = [],
+      stats = { expanded: 0 },
       rng = random(m.seed),
       start = performance.now();
-    if (clear(m, m.start) <= pad || clear(m, m.goal) <= pad)
-      return { path: [], events, reason: "Start or goal lacks clearance." };
+    if (
+      clear(m, m.start) <= pad ||
+      clear(
+        method === "timed" ? { ...m, obs: m.obs.filter((o) => !o.travel) } : m,
+        m.goal,
+      ) <= pad
+    )
+      return {
+        path: [],
+        events,
+        expanded: 0,
+        reason: "Start or goal lacks clearance.",
+      };
     const path =
-      method === "prm"
-        ? roadmap(m, pad, rng, events)
-        : method === "rrt" || method === "star"
-          ? treePlan(m, pad, rng, method === "star", events)
-          : grid(m, method === "dwa" ? "astar" : method, pad, events);
+      method === "timed"
+        ? timedSearch(m, pad, speed, events, stats)
+        : method === "prm"
+          ? roadmap(m, pad, rng, events, stats)
+          : method === "rrt" || method === "star"
+            ? treePlan(m, pad, rng, method === "star", events, stats)
+            : grid(
+                m,
+                ["mpc", "dwa"].includes(method) ? "astar" : method,
+                pad,
+                events,
+                stats,
+              );
     return {
       path,
       events,
+      expanded: stats.expanded,
+      interval: method === "timed" ? interval(m, speed) : undefined,
       ms: performance.now() - start,
       length: length(path),
       reason: path.length
         ? ""
-        : "No route found. Edit obstacles or reduce the clearance.",
+        : stats.note ||
+          "No route found. Edit obstacles or reduce the clearance.",
     };
   }
   // Holonomic dynamic window. Use measured body velocity, a reachable
@@ -511,6 +626,7 @@ const Planning = (() => {
     scene,
     plan,
     methods,
+    interval,
     treeAt,
     random,
     gap,

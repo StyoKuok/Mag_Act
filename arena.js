@@ -1,5 +1,5 @@
 "use strict";
-function createArena(canvas) {
+function createArena(canvas, mini = false) {
   const c = canvas.getContext("2d"),
     P = Planning,
     V = Tank;
@@ -12,6 +12,7 @@ function createArena(canvas) {
     zoom = 1;
   function view(flag) {
     orbit = flag;
+    if (mini) return;
     $("overhead").classList.toggle("on", !flag);
     $("oblique").classList.toggle("on", flag);
     $("editHint").textContent = flag
@@ -160,6 +161,8 @@ function createArena(canvas) {
     rows,
     index,
     ranges,
+    ghost,
+    trailColor = mint,
   }) {
     volume = !!map.volume;
     scale = orbit ? (volume ? 13.7 : 16.5) * zoom : volume ? 18 : unit;
@@ -222,7 +225,7 @@ function createArena(canvas) {
       if (pad) line(wall(pad), "#b65c2688", 2);
     }
     const origin = project(p);
-    if ($("navField").checked && row) {
+    if (!mini && $("navField").checked && row) {
       const fields = cache
         .filter(([x, y]) => !volume || Math.abs(y) <= 18)
         .map(([x, y, A]) => {
@@ -255,7 +258,7 @@ function createArena(canvas) {
       if (volume) solid(o, t, o === selected, pad);
       else flat(o, t, o === selected, pad);
     }
-    if (preview || $("search").checked) {
+    if (preview || $(mini ? "raceTrees" : "search").checked) {
       function links(list, color, width) {
         c.beginPath();
         for (const [a, b] of list) {
@@ -295,17 +298,36 @@ function createArena(canvas) {
       }
       if (preview && edges) {
         const last = route.events[edges - 1];
-        line(last, orange, 5);
+        line(last.slice(0,2), orange, 5);
         dot(c, ...project(last[1]).slice(0, 2), 6, orange);
       }
     }
-    if (!preview && !ready && $("showPlan").checked) {
+    if (!preview && !ready && (mini || $("showPlan").checked)) {
       c.setLineDash([13, 9]);
       line(route.path, "#2d5496", 5);
       c.setLineDash([]);
     }
     if (row) {
-      if ($("rays").checked)
+      if (row.prediction && (!mini || $("raceForecast").checked)) {
+        c.save();
+        c.setLineDash([7, 5]);
+        // Mark obstacle positions at the same times as the predicted robot.
+        c.setLineDash([]);
+        row.prediction.forEach((q, i) => {
+          if (i % 4) return;
+          dot(c, ...project(q).slice(0, 2), 5, "#b02b7b");
+          if (!i) return;
+          for (const o of map.obs)
+            if (o.travel) {
+              c.globalAlpha = 0.15 + i / 70;
+              const time = row.decisionTime + i * 0.1;
+              if (volume) solid(o, time, false, 0);
+              else flat(o, time, false, 0);
+            }
+        });
+        c.restore();
+      }
+      if ($(mini ? "raceRays" : "rays").checked)
         ranges.forEach((d, i) => {
           const yaw = row.s.yaw + (i * rad) / ranges.length;
           const u = volume
@@ -321,12 +343,18 @@ function createArena(canvas) {
           );
           if (hit) dot(c, q[0], q[1], ranges.length > 100 ? 2.4 : 4, "#00728b");
         });
+      if (ghost?.length) {
+        c.setLineDash([8, 7]);
+        line(ghost, "#925423", 4);
+        c.setLineDash([]);
+        dot(c, ...project(ghost.at(-1)).slice(0, 2), 10, "#925423", 4);
+      }
       if (index) {
         const trace = rows.slice(0, index + 1).map((r) => r.p);
         line(trace, "#ffffffbb", 10);
-        line(trace, mint, 6);
+        line(trace, trailColor, mini ? 8 : 6);
       }
-      if ($("search").checked)
+      if ($(mini ? "raceForecast" : "search").checked)
         for (const q of row.candidates) line([p, q], "#bd822970", 1.8);
       if (pad)
         line(ring(p[0], p[1], p[2] || 0, options.radius), "#bf682a", 2.5);
@@ -335,6 +363,7 @@ function createArena(canvas) {
         modelMesh.robot(
           c,
           orbit ? cam : camera3D(-Math.PI / 2, Math.PI / 2, scale, 480, 480),
+          row.s,
         );
       } else if (!orbit) {
         c.save();
@@ -344,6 +373,26 @@ function createArena(canvas) {
         if (bot.naturalWidth)
           c.drawImage(bot, -4 * scale, -4 * scale, 8 * scale, 8 * scale);
         c.restore();
+      }
+      if (mini && options.execution !== "ideal") {
+        const drawB = (B, col, w) => {
+          const q = project([
+            p[0] + B[0] * 5000,
+            p[1] + B[1] * 5000,
+            (p[2] ?? 0) + B[2] * 5000,
+          ]);
+          arrow(
+            c,
+            origin[0],
+            origin[1],
+            q[0] - origin[0],
+            q[1] - origin[1],
+            col,
+            w,
+          );
+        };
+        drawB(row.nominalB, "#fff", 10);
+        drawB(row.B, "#743bad", 6);
       }
       const nose = row.s.R?.[0] || [Math.cos(row.s.yaw), Math.sin(row.s.yaw)];
       dot(
@@ -371,6 +420,51 @@ function createArena(canvas) {
           5,
         );
       }
+    }
+    if (row?.prediction && (!mini || $("raceForecast").checked)) {
+      line(row.prediction, "#ffffffbf", 6);
+      line(row.prediction, "#a91d71", 3);
+      dot(c, ...project(row.prediction.at(-1)).slice(0, 2), 6, "#a91d71");
+    }
+    if (mini && row && options.execution !== "ideal") {
+      // Fixed lab-frame XY compass, independently of the rendering camera.
+      const x = 848,
+        y = 104;
+      dot(c, x, y, 85, "#f5f8f9eb");
+      dot(c, x, y, 85, "#92a6ad", 2);
+      path(
+        c,
+        [
+          [x - 75, y],
+          [x + 75, y],
+        ],
+        "#c0cdd2",
+        2,
+      );
+      path(
+        c,
+        [
+          [x, y - 75],
+          [x, y + 75],
+        ],
+        "#c0cdd2",
+        2,
+      );
+      label(c, "Bxy", x, y + 111, 25, "#536a76");
+      const scale =
+        70 /
+        Math.max(0.0006, Math.hypot(...row.nominalB), Math.hypot(...row.B));
+      arrow(
+        c,
+        x,
+        y,
+        row.nominalB[0] * scale,
+        -row.nominalB[1] * scale,
+        "#557589",
+        13,
+      );
+      arrow(c, x, y, row.B[0] * scale, -row.B[1] * scale, "#8245ab", 7);
+      dot(c, x, y, 5, "#243e4d");
     }
     for (const [q, s, col] of [
       [map.start, "S", mint],
@@ -429,6 +523,11 @@ function createArena(canvas) {
     },
     get orbit() {
       return orbit;
+    },
+    camera(angle, elevation, factor) {
+      az = angle;
+      el = elevation;
+      zoom = factor;
     },
     rotate(dx, dy) {
       az += dx * 0.009;

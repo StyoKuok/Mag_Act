@@ -5,7 +5,29 @@ window.navigationLab = (() => {
     V = Tank,
     arena = createArena($("arena"));
   const names = ["X+", "X−", "Y+", "Y−", "Z+", "Z−"];
-  const tabs = ["actTab", "navTab"];
+  const tabs = ["actTab", "navTab", "raceTab"];
+  let racing = false;
+  const experiments = createExperiments({
+    getMap: () => map,
+    settings,
+    layout: (env) => {
+      $("layout").value = env;
+      preset();
+    },
+    resize: (gap) => {
+      for (const [k, o] of map.obs.entries())
+        if (k < 2)
+          map.obs[k] = P.obstacle(
+            "Box",
+            0,
+            (k ? 1 : -1) * (10 + gap / 4),
+            4,
+            20 - gap / 2,
+          );
+      select(null);
+      plan();
+    },
+  });
   const exports = ["ampCSV", "navCSV", "scanCSV", "sessionJSON"];
   const zeros = [0, 0, 0, 0, 0, 0];
   let enabled = false,
@@ -61,14 +83,23 @@ window.navigationLab = (() => {
   for (const [key, name] of Object.entries(P.methods))
     $("method").add(new Option(name, key));
   function mode() {
-    const active = location.hash === "#navigation";
+    const [view, example] = location.hash.split("/");
+    const stage = view === "#experiments";
+    const active = stage || location.hash === "#navigation";
     for (const id of tabs) $(id).removeAttribute("aria-current");
-    $(tabs[+active]).setAttribute("aria-current", "page");
-    if (enabled === active) return;
+    $(tabs[stage ? 2 : +active]).setAttribute("aria-current", "page");
+    if (enabled === active && stage === racing && !stage) return;
+    const switched = enabled !== active;
+    racing = stage;
+    playing = false;
+    experiments.pause();
+    $("navigation").classList.toggle("experiment", stage);
+    $("race").hidden = !stage;
+    $("fieldVolume").hidden = stage;
     enabled = active;
     document.body.classList.toggle("navigating", active);
     $("navigation").hidden = !active;
-    if (active) {
+    if (switched && active) {
       saved = {
         cfg,
         sim,
@@ -84,13 +115,14 @@ window.navigationLab = (() => {
       if (!map) preset();
       else if (loaded !== JSON.stringify(cfg)) plan();
       else sync();
-    } else {
+    } else if (!active) {
       playing = false;
       ({ cfg, sim, state } = saved);
       $("layer").value = saved.layer;
       spatial.follow(saved.following);
       geometry();
     }
+    if (stage) experiments.open(example);
     last = 0;
     requestAnimationFrame(() => window.scrollTo(0, 0));
   }
@@ -115,6 +147,7 @@ window.navigationLab = (() => {
         Vessel: 5,
         Crossing: 1,
         Empty: 0,
+        Passage: 2,
         "3D Rocks": 3,
       }[env] ?? 2;
     $("diameter").value = 4;
@@ -229,7 +262,11 @@ window.navigationLab = (() => {
         map,
         options,
         root: map.start,
-        eventFormat: ["parent", "child", "operation"],
+        eventFormat:
+          options.method === "timed"
+            ? ["parent", "child", "operation", "fromTick", "toTick"]
+            : ["parent", "child", "operation"],
+        interval: route.interval,
         events: route.events.slice(0, edges),
         parents: [...current.parents.values()],
         roadmap: current.roadmap,
@@ -268,7 +305,7 @@ window.navigationLab = (() => {
       ". Planning adds " +
       mm(options.margin) +
       " clearance.";
-    route = P.plan(map, options.method, pad());
+    route = P.plan(map, options.method, pad(), options.speed);
     edges = 0;
     $("edges").max = route.events.length;
     if (route.path.length) {
@@ -529,7 +566,13 @@ window.navigationLab = (() => {
       highlight = [];
       while (node && highlight.length <= s.parents.size) {
         highlight.push(node);
-        node = s.parents.get(node.join())?.[0];
+        if (options.method === "timed") {
+          // Each sampled position may occur in several time layers.
+          const edge = Array.from(s.parents.values()).find(
+            (link) => link[1] === node,
+          );
+          node = edge?.[0];
+        } else node = s.parents.get(node.join())?.[0];
       }
       return;
     }
@@ -613,12 +656,12 @@ window.navigationLab = (() => {
     const panel = $("comparison");
     panel.hidden = false;
     panel.innerHTML =
-      "<h2>Initial route comparison</h2><p>Same geometry and clearance. Times measure a single search in this browser. A* + DWA shares the A* global route. Event counts include roadmap construction and rewiring where applicable.</p>";
+      "<h2>Initial route comparison</h2><p>Same geometry and clearance. Times measure a single search in this browser. DWA and MPC share the A* global route. Event counts include roadmap construction and rewiring where applicable.</p>";
     const table = document.createElement("table");
     table.innerHTML =
       "<thead><tr><th>Method</th><th>Length</th><th>Events</th><th>Time</th></tr></thead>";
     for (const [key, name] of Object.entries(P.methods)) {
-      const r = P.plan(map, key, pad());
+      const r = P.plan(map, key, pad(), options.speed);
       const tr = table.insertRow();
       const btn = document.createElement("button");
       btn.textContent = name;
@@ -909,6 +952,7 @@ window.navigationLab = (() => {
         path: route.path,
         waypoints: run.route,
         search: route.events,
+        interval: route.interval,
         rays: map.volume
           ? "z = 1 - (2i+1)/n, azimuth = yaw + i*pi*(3-sqrt(5))"
           : "azimuth = yaw + 2*pi*i/n",
@@ -922,6 +966,10 @@ window.navigationLab = (() => {
     const ms = now - last;
     if (ms < 30) return;
     last = now;
+    if (racing) {
+      experiments.frame(Math.min(ms, 90));
+      return;
+    }
     tick(Math.min(90, ms));
     sync();
     const r = phase === "search" ? null : row(),

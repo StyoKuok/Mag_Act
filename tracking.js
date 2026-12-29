@@ -3,7 +3,43 @@
 // sole writer of pose after initialization. Coordinates on the map are mm.
 const NavigationMotion = (() => {
   const P = typeof module !== "undefined" ? require("./planning.js") : Planning;
+  const MPC =
+    typeof module === "undefined" ? PredictiveControl : require("./mpc.js");
   const dt = 0.005;
+  // Rotate the nominal field around lab Z and vary its strength. A uniform
+  // supplementary field realizes the angular change at the robot's pose.
+  function flutter(B, t, o) {
+    const phase = 2 * Math.PI * o.hz * t;
+    const gain = 1 + o.ripple * 0.01 * Math.sin(phase);
+    const angle = ((o.swing * Math.PI) / 180) * Math.sin(phase * 0.7);
+    const c = Math.cos(angle) - 1,
+      s = Math.sin(angle);
+    return {
+      gain,
+      angle,
+      bias: [gain * (c * B[0] - s * B[1]), gain * (s * B[0] + c * B[1]), 0],
+    };
+  }
+  function crossTrack(p, path) {
+    let best = P.dist(p, path[0]);
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1],
+        b = path[i];
+      let num = 0,
+        den = 0;
+      for (let k = 0; k < p.length; k++) {
+        const d = b[k] - a[k];
+        num += (p[k] - a[k]) * d;
+        den += d * d;
+      }
+      const f = Math.max(0, Math.min(1, num / (den || 1)));
+      let sq = 0;
+      for (let k = 0; k < p.length; k++)
+        sq += (p[k] - a[k] - f * (b[k] - a[k])) ** 2;
+      best = Math.min(best, Math.sqrt(sq));
+    }
+    return best;
+  }
   const xy = (s) => (s.R ? [s.x, s.y, s.z] : [s.x, s.y]).map((x) => 1000 * x);
   const velocity = (s) =>
     (s.R ? [s.vx, s.vy, s.vz] : [s.vx, s.vy]).map((x) => 1000 * x);
@@ -25,7 +61,7 @@ const NavigationMotion = (() => {
   }
   // Damped least squares in mT and microNewtons. Hold the dipole near
   // 45 degrees so both planar components couple to the opposing windings.
-  function allocate(sim, s, goal, t = 0) {
+  function allocate(sim, s, goal, t = 0, limit = 2, designDrag = sim.linear) {
     const m = sim.observe(s, [0, 0, 0, 0, 0, 0]).m;
     const { A, columns } = mapAt(sim, s);
     const dims = s.R ? [0, 1, 2] : [0, 1];
@@ -44,7 +80,7 @@ const NavigationMotion = (() => {
     const bias = s.R
       ? [1.5, 2 * Math.cos(6 * t), 2 * Math.sin(6 * t)]
       : [0.43, 0.43];
-    const target = [...bias, ...goal.map((v) => v * sim.linear * 1000)];
+    const target = [...bias, ...goal.map((v) => v * designDrag * 1000)];
     const n = target.length;
     const aug = rows.map((r, i) => [
       ...rows.map((q, j) => dot(r, q) + (i === j ? (s.R ? 0.08 : 1e-6) : 0)),
@@ -64,7 +100,7 @@ const NavigationMotion = (() => {
     const amps = rows[0].map((_, k) =>
       rows.reduce((v, r, i) => v + r[k] * aug[i][n], 0),
     );
-    const scale = Math.max(1, ...amps.map((x) => Math.abs(x) / 2));
+    const scale = Math.max(1, ...amps.map((x) => Math.abs(x) / limit));
     return amps.map((v) => v / scale);
   }
   function inspect(sim, s, amps) {
@@ -79,14 +115,26 @@ const NavigationMotion = (() => {
   }
   function begin(sim, cfg, map, route, options) {
     const { method, speed, radius, beams, range } = options;
+    const ideal = options.execution === "ideal";
+    const scheduled =
+      method === "timed" && (ideal || map.obs.some((o) => o.travel));
+    const original = route;
+    let prediction = null,
+      disturbance,
+      effort = 0,
+      peak = 0,
+      squared = 0,
+      planningMs = 0,
+      updates = 0;
     if (!route.length) throw Error("Plan a route first.");
     if (
-      cfg.robot.model === "induced" ||
-      (!map.volume && Math.abs(cfg.robot.elevation) > 89.9)
+      !ideal &&
+      (cfg.robot.model === "induced" ||
+        (!map.volume && Math.abs(cfg.robot.elevation) > 89.9))
     )
       throw Error("Select a permanent in-plane moment in Actuation.");
-    if (cfg.modes.some((m) => m === "off"))
-      throw Error("Install all three pairs in Actuation.");
+    if (!ideal && cfg.modes.every((m) => m === "off"))
+      throw Error("Install at least one pair in Actuation.");
     const s = {
       x: map.start[0] / 1000,
       y: map.start[1] / 1000,
@@ -108,7 +156,7 @@ const NavigationMotion = (() => {
       s.omega = [0, 0, 0];
     }
     // Bound the look-ahead on sparse paths without altering their geometry.
-    if (map.volume)
+    if (map.volume && !scheduled)
       route = [
         route[0],
         ...route.slice(1).flatMap((q, i) => {
@@ -119,6 +167,13 @@ const NavigationMotion = (() => {
           );
         }),
       ];
+    function timedTarget(t) {
+      const u = Math.min(route.length - 1, t / P.interval(map, speed));
+      const k = Math.floor(u),
+        a = route[k],
+        b = route[Math.min(route.length - 1, k + 1)];
+      return a.map((x, j) => x + (b[j] - x) * (u - k));
+    }
     const rows = [];
     let index = 0,
       cmd = map.start.map(() => 0),
@@ -136,7 +191,23 @@ const NavigationMotion = (() => {
       if (clearance <= 0) status = "Contact";
       else if (P.dist(p, map.goal) < 0.42) status = "Goal reached";
       else if (t >= 60) status = "Time limit";
-      if (!status && rows.length % 20 === 0) {
+      if (!status && scheduled) {
+        index = Math.min(
+          route.length - 1,
+          Math.ceil(t / P.interval(map, speed)),
+        );
+        const delta = timedTarget(t + (ideal ? dt : 0.08)).map(
+          (x, k) => x - p[k],
+        );
+        cmd = delta.map(
+          (x) =>
+            x *
+            Math.min(
+              ideal ? 1 / dt : 12.5,
+              speed / Math.max(1e-10, Math.hypot(...delta)),
+            ),
+        );
+      } else if (!status && rows.length % 20 === 0) {
         while (index + 1 < route.length && P.dist(p, route[index]) < 0.28)
           index++;
         while (
@@ -147,7 +218,21 @@ const NavigationMotion = (() => {
           index++;
         const target = route[index],
           d = P.dist(p, target);
-        if (method === "dwa") {
+        const start = performance.now();
+        if (method === "mpc") {
+          prediction = MPC.solve(
+            map,
+            route,
+            index,
+            p,
+            vel,
+            t,
+            options,
+            prediction?.moves,
+            ideal ? 0 : sim.mass / (options.designDrag ?? sim.linear),
+          );
+          cmd = prediction.choice;
+        } else if (method === "dwa") {
           const result = P.windowVelocity(
             map,
             p,
@@ -166,10 +251,25 @@ const NavigationMotion = (() => {
           cmd = target.map(
             (v, k) => (v - p[k]) * Math.min(5, speed / Math.max(d, 1e-8)),
           );
+        if (method === "mpc" || method === "dwa") {
+          planningMs += performance.now() - start;
+          updates++;
+        }
       }
-      if (status) amps = [0, 0, 0, 0, 0, 0];
-      else if (rows.length % 4 === 0) amps = allocate(sim, s, cmd, t);
-      const a = sim.observe(s, amps);
+      if (status || ideal) amps = [0, 0, 0, 0, 0, 0];
+      else if (rows.length % 4 === 0)
+        amps = allocate(sim, s, cmd, t, options.limit, options.designDrag);
+      const nominal = ideal
+        ? { B: [0, 0, 0], F: p.map(() => 0), tau: 0 }
+        : sim.observe(s, amps);
+      disturbance =
+        options.execution === "flutter"
+          ? flutter(nominal.B, t, options)
+          : undefined;
+      const a = disturbance ? sim.observe(s, amps, disturbance) : nominal;
+      const error = crossTrack(p, original);
+      squared += error * error;
+      peak = Math.max(peak, ...amps.map(Math.abs));
       if (![...a.B, ...a.F, ...p, ...vel, ...amps].every(Number.isFinite))
         throw Error("Non-finite response. Check the magnetic configuration.");
       rows.push({
@@ -186,25 +286,85 @@ const NavigationMotion = (() => {
         travelled,
         index,
         candidates,
+        prediction: prediction?.forecast,
+        forecastGap: prediction?.gap,
+        decisionTime: Math.floor(rows.length / 20) * 0.1,
+        nominalB: nominal.B,
+        disturbance,
+        peak,
+        effort,
+        error,
+        rms: Math.sqrt(squared / (rows.length + 1)),
+        updates,
+        planningMs,
         cmd: status ? cmd.map(() => 0) : cmd,
       });
     }
+    let cursor = 1;
     record();
     function advance() {
       if (status) return;
       const last = rows.at(-1);
-      const n = Math.max(
-        1,
-        Math.ceil(
-          (dt *
-            Math.sqrt(
-              (Math.hypot(...last.B) * Math.hypot(...sim.observe(s, amps).m)) /
-                sim.inertia,
-            )) /
-            0.5,
-        ),
-      );
-      for (let j = 0; j < n; j++) sim.step(s, amps, dt / n);
+      if (ideal) {
+        const active = method === "mpc" || method === "dwa" || scheduled;
+        if (!active) {
+          // Exact constant arc-length traversal of the global polyline.
+          let budget = speed * dt;
+          const pos = last.p.slice();
+          while (budget > 1e-10 && cursor < original.length) {
+            const q = original[cursor],
+              d = P.dist(pos, q);
+            if (d <= budget) {
+              pos.splice(0, pos.length, ...q);
+              cursor++;
+              budget -= d;
+            } else {
+              for (let k = 0; k < pos.length; k++)
+                pos[k] += ((q[k] - pos[k]) * budget) / d;
+              budget = 0;
+            }
+          }
+          cmd = pos.map((x, k) => (x - last.p[k]) / dt);
+          last.cmd = cmd;
+        }
+        for (let k = 0; k < cmd.length; k++) {
+          const key = "xyz"[k];
+          s["v" + key] = cmd[k] / 1000;
+          s[key] += dt * s["v" + key];
+        }
+        if (Math.hypot(...cmd) > 1e-9) {
+          if (Math.hypot(cmd[0], cmd[1]) > 1e-9)
+            s.yaw = Math.atan2(cmd[1], cmd[0]);
+          if (s.R) {
+            const a = s.yaw,
+              b = Math.atan2(cmd[2], Math.hypot(cmd[0], cmd[1]));
+            const c = Math.cos(a),
+              u = Math.sin(a),
+              h = Math.cos(b),
+              g = Math.sin(b);
+            s.R = [
+              [c * h, u * h, g],
+              [-u, c, 0],
+              [-c * g, -u * g, h],
+            ];
+          }
+        }
+      } else {
+        effort += dt * dot(amps, amps);
+        const n = Math.max(
+          1,
+          Math.ceil(
+            (dt *
+              Math.sqrt(
+                (Math.hypot(...last.B) *
+                  Math.hypot(...sim.observe(s, amps).m)) /
+                  sim.inertia,
+              )) /
+              0.5,
+          ),
+        );
+        for (let j = 0; j < n; j++) sim.step(s, amps, dt / n, disturbance);
+      }
       travelled += P.dist(xy(s), last.p);
       record();
     }
@@ -217,6 +377,6 @@ const NavigationMotion = (() => {
       },
     };
   }
-  return { begin, inspect, dt, allocate };
+  return { begin, inspect, dt, allocate, crossTrack, flutter };
 })();
 if (typeof module !== "undefined") module.exports = NavigationMotion;

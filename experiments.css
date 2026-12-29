@@ -1,0 +1,234 @@
+#navigation.experiment > :not(#race) {
+  display: none;
+}
+#race .raceBar,
+#race .raceMain {
+  padding: 16px 21px;
+}
+#race .raceBar {
+  margin-bottom: 12px;
+  background: linear-gradient(120deg, #fbfcfc, #eff4f4);
+}
+#race .row {
+  gap: 8px 12px;
+}
+#race h2 {
+  font-size: 25px;
+}
+#race .row label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+#raceSettings {
+  padding: 12px 0 8px;
+  border-top: 1px solid var(--edge);
+  margin-top: 12px;
+}
+#race #raceSettings label {
+  display: grid;
+  flex: 1;
+  min-width: 90px;
+  color: #375765;
+  font-size: 15px;
+  gap: 3px;
+}
+#race #raceSettings label:has(select) {
+  flex: 1.4;
+  min-width: 140px;
+}
+#race #raceSettings select {
+  width: 100%;
+}
+#race #perturb {
+  padding: 3px 0;
+}
+#race #perturb input {
+  width: 76px;
+}
+#raceHint,
+#raceNote {
+  margin: 7px 0 0;
+}
+#raceClock {
+  font-size: 18px;
+  min-width: 94px;
+  text-align: right;
+}
+#lanes,
+#signals {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 14px 0;
+}
+#lanes > div {
+  border: 1px solid #d3dce1;
+  border-top: 3px solid var(--lane);
+  border-radius: 10px;
+  padding: 10px 12px 12px;
+  background: linear-gradient(140deg, #fff, #eef3f5);
+  text-align: center;
+}
+#lanes h3,
+#lanes select,
+#lanes .laneStatus {
+  color: var(--lane);
+  margin: 0;
+  font-size: 19px;
+  font-weight: bold;
+}
+#lanes select {
+  max-width: 100%;
+  margin-top: 3px;
+}
+#lanes small {
+  display: block;
+  min-height: 22px;
+}
+#lanes canvas {
+  max-height: 48vh;
+  object-fit: contain;
+  margin: 0 auto;
+  cursor: grab;
+}
+#race .raceLayers {
+  justify-content: center;
+  margin: 12px auto;
+}
+#raceTable {
+  overflow: auto;
+}
+#raceTable table {
+  font-size: 18px;
+  table-layout: fixed;
+}
+#raceTable table th:first-child {
+  width: 31%;
+}
+#raceTable tbody tr:nth-child(odd) {
+  background: #eaf0f2;
+}
+#raceTable table td,
+#raceTable table th {
+  padding: 5px 12px;
+  overflow-wrap: anywhere;
+}
+#signals > div {
+  background: #f1f5f6;
+  border-radius: 8px;
+  padding: 10px;
+}
+#signals canvas {
+  cursor: crosshair;
+}
+#race .raceControls button:first-child {
+  min-width: 72px;
+}
+@media (max-width: 900px) {
+  #lanes,
+  #signals {
+    gap: 8px;
+  }
+  #lanes > div {
+    padding: 8px 4px;
+  }
+  #lanes h3,
+  #lanes select,
+  #lanes .laneStatus {
+    font-size: 16px;
+  }
+  #race .raceBar,
+  #race .raceMain {
+    padding: 12px 10px;
+  }
+  #raceTable table {
+    font-size: 16px;
+  }
+  #raceTable table td,
+  #raceTable table th {
+    padding: 5px 4px;
+  }
+}
+@media (max-width: 650px) {
+  #views a {
+    padding: 6px;
+    font-size: 16px;
+  }
+  #race #raceSettings label,
+  #race #raceSettings label:has(select) {
+    min-width: 42%;
+  }
+  #race .raceControls {
+    position: sticky;
+    top: 0;
+    padding: 7px 0;
+    background: #f9fafbf5;
+    z-index: 2;
+  }
+  #race .raceControls input[type="range"] {
+    min-width: 64px;
+  }
+  #lanes,
+  #signals {
+    grid-template-columns: 1fr;
+  }
+  #lanes canvas {
+    max-width: 340px;
+  }
+  #raceTable table {
+    min-width: 500px;
+  }
+  #raceTable tr > :first-child {
+    position: sticky;
+    left: 0;
+    background: #e9f0f3;
+  }
+  #race #perturb label {
+    justify-content: space-between;
+    min-width: 44%;
+  }
+  #race #perturb b {
+    width: 100%;
+  }
+  #race #perturb input {
+    width: 64px;
+  }
+}
+
+#race .laneDial {
+  min-height: 23px;
+  color: var(--lane);
+  font-size: 16px;
+}
+#race .inactive {
+  opacity: 0.58;
+}
+@media (max-width: 400px) {
+  #race .raceControls {
+    gap: 6px;
+  }
+  #race .raceBar,
+  #race .raceMain {
+    padding: 10px 7px;
+  }
+  #race #perturb label {
+    min-width: 0;
+  }
+  #race .raceControls button {
+    padding: 5px;
+  }
+  #race h2 {
+    white-space: normal;
+  }
+  #race #raceSettings label:has(select) {
+    min-width: 43%;
+  }
+  #race .navNotes article {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  #race #signals > div {
+    min-width: 0;
+  }
+}
