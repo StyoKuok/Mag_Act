@@ -759,6 +759,12 @@ let then = performance.now(),
   debt = 0,
   prevUpdate = 0;
 function frame(now) {
+  if (window.navigationLab?.enabled) {
+    then = now;
+    window.navigationLab.frame(now);
+    requestAnimationFrame(frame);
+    return;
+  }
   if (running && !$("setup").open) {
     debt += Math.min(0.08, (now - then) / 1000);
     while (debt >= 0.005) {

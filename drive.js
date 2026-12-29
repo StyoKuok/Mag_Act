@@ -31,6 +31,7 @@ function createDrive() {
     dirty = true;
   }
   function command() {
+    if (window.navigationLab?.enabled) return window.navigationLab.currents;
     return cfg.six ? J : I;
   }
   function winding() {
@@ -49,7 +50,7 @@ function createDrive() {
   function snapshot() {
     const a = sim.observe(state, command());
     return {
-      time_s: time,
+      time_s: window.navigationLab?.enabled ? window.navigationLab.time : time,
       dt_s: 0.005,
       position_mm: [state.x, state.y, state.z].map((v) => v * 1000),
       velocity_mm_s: [state.vx, state.vy, state.vz].map((v) => v * 1000),
@@ -226,7 +227,7 @@ function createDrive() {
     const file = $("sequenceFile").files[0];
     if (!file) return;
     $("sequenceFile").value = "";
-    if (file.size > 1048576) throw Error("Use a CSV below 1 MiB.");
+    if (file.size > 4194304) throw Error("Use a CSV below 4 MiB.");
     const text = await file.text();
     parse(text);
     $("sequence").value = text.trim();

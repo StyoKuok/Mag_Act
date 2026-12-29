@@ -419,5 +419,5 @@ function createSpatialView() {
       )
       .join("");
   }
-  return { rebuild: init, draw, overlay, currents };
+  return { rebuild: init, draw, overlay, currents, follow, isFollowing: () => following };
 }

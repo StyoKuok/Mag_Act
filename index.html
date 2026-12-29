@@ -4,11 +4,112 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Magnetically Controlled Microrobot</title>
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="navigation.css" />
   <body>
     <header>
       <h1>Magnetically Controlled Microrobot</h1>
-      <a href="https://styokuok.github.io/main/" rel="author noopener noreferrer" target="_blank">Zhenghe Guo</a>
+      <div class="byline"><a href="https://styokuok.github.io/main/" rel="author noopener noreferrer" target="_blank">Zhenghe Guo</a><small>Interactive hardware demonstration for magnetic microrobotics. This site is not a paper or project page.</small></div>
     </header>
+    <nav id="views" aria-label="Experiment">
+      <a href="#actuation" id="actTab">Actuation</a>
+      <a href="#navigation" id="navTab">Navigation &amp; LiDAR</a>
+    </nav>
+    <div id="navigation" hidden>
+      <div class="bench">
+        <section class="setup">
+          <h2>Environment</h2>
+          <div class="settings">
+            <label>Layout<select id="layout"><option>Dish</option><option>Square</option><option>Maze</option><option>Vessel</option><option>Crossing</option><option>Empty</option><option>3D Gates</option><option>3D Slalom</option><option>3D Rocks</option></select></label>
+            <label>Seed<input type="number" id="seed" min="0" max="999999" value="17"></label>
+            <label>Count<input type="number" id="count" min="0" max="40" value="9"></label>
+            <label>Width · mm<input type="number" id="diameter" min=".5" max="14" step=".1" value="4"></label>
+            <label>Shape<select id="shape"><option>Mixed</option><option>Disk</option><option>Box</option><option>Capsule</option></select></label>
+            <button id="generate">Generate</button>
+          </div>
+          <div class="endpoints"><b>mm</b><b>X</b><b>Y</b><b class="xyzOnly">Z</b>
+            <button id="startTool">Start</button><input id="sx" aria-label="Start X" type="number" step=".1"><input id="sy" aria-label="Start Y" type="number" step=".1"><input class="xyzOnly" id="sz" aria-label="Start Z" type="number" step=".1">
+            <button id="goalTool">Goal</button><input id="gx" aria-label="Goal X" type="number" step=".1"><input id="gy" aria-label="Goal Y" type="number" step=".1"><input class="xyzOnly" id="gz" aria-label="Goal Z" type="number" step=".1">
+          </div>
+          <div class="row tools"><button id="moveTool" class="on">Move</button><button id="addTool">Add</button><button id="eraseTool">Erase</button><button id="clearMap">Clear</button></div>
+          <small id="editHint">Drag the markers or obstacles. Choose a shape and width before adding.</small>
+          <div id="objectEdit" hidden>
+            <label>Selected object<select id="objectType"><option>Disk</option><option>Box</option><option>Capsule</option></select></label>
+            <div class="settings"><label>Width · mm<input id="ow" type="number" min=".5" max="40" step=".1"></label><label>Height · mm<input id="oh" type="number" min=".5" max="40" step=".1"></label>
+            <label class="xyzOnly">Depth · mm<input id="od" type="number" min=".5" max="32" step=".1"></label><label class="xyzOnly">Center Z · mm<input id="oz" type="number" min="-16" max="16" step=".1"></label><label>Y travel · mm<input id="travel" type="number" min="0" max="12" step=".1"></label><button id="removeObject">Remove</button></div>
+          </div>
+          <h2>Planner</h2>
+          <select id="method" aria-label="Planning method"></select>
+          <div class="settings">
+          <label>Margin · mm<input id="margin" type="number" min=".15" max="3" step=".05" value=".45"></label>
+          <label>Speed · mm/s<input id="speed" type="number" min=".5" max="5" step=".1" value="2.5"></label>
+          <label>LiDAR rays<select id="beams"><option>36</option><option selected>72</option><option>180</option><option>360</option></select></label>
+          <label>Range · mm<input type="number" id="range" min="1" max="48" value="14"></label>
+          </div>
+          <div class="row"><button id="plan">Plan</button><button id="compare">Compare routes</button></div>
+        </section>
+        <section class="mapStage">
+          <div class="row"><h2 id="mapTitle">Dish</h2><button id="overhead" class="on">XY</button><button id="oblique">3D</button><button id="runNav" class="on">Run</button></div>
+          <canvas width="960" height="960" id="arena" aria-label="Editable navigation map, virtual LiDAR and magnetic trajectory"></canvas>
+          <div class="row layers">
+            <label><input type="checkbox" id="rays" checked>LiDAR</label>
+            <label><input type="checkbox" id="search" checked>Tree</label>
+            <label><input type="checkbox" id="inflate">Clearance</label>
+            <label><input type="checkbox" id="navField">Field</label>
+            <label><input type="checkbox" id="showPlan" checked>Route</label>
+          </div>
+          <div class="row playback">
+            <button id="finish">Finish</button><button id="rewind" title="Return to start">Reset</button>
+            <button id="backNav" aria-label="Previous 5 ms">−</button>
+            <input id="seek" type="range" min="0" max="0" value="0" step="1" aria-label="Simulation step">
+            <button id="stepNav" aria-label="Next 5 ms">+</button>
+            <select id="rate" aria-label="Playback rate"><option value=".25">¼×</option><option value="1">1×</option><option selected value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select>
+          </div>
+          <div class="row" id="expansion"><button id="animate">Search</button><button id="oneEdge">+1 edge</button><button id="skip">Route</button><input type="range" min="0" value="0" id="edges" aria-label="Search edge"><small id="edgeCount"></small></div>
+          <div class="row treeTools">
+            <button id="fullTree">Full tree</button><button id="branch">Trace node</button>
+            <label><input type="checkbox" id="retired">Old edges</label>
+            <label id="roadToggle" hidden><input type="checkbox" id="road" checked>Roadmap</label>
+            <button id="treeFile">Tree JSON</button>
+          </div>
+          <small id="treeInfo"></small>
+          <small class="key"><span>┄ Planned</span><span>━ Traveled</span><span>↗ Force</span><span>↗ Velocity</span></small>
+          <div id="navStatus" role="status"></div>
+        </section>
+        <section class="monitor">
+          <div class="row"><h2>Telemetry</h2><output id="stamp"></output></div>
+          <div id="metrics"></div>
+          <h3>Winding currents <small>A</small></h3>
+          <div id="amperes"></div>
+          <h3>Field at the robot <small>mT</small></h3>
+          <table><thead><tr><th>Pair</th><th>Bx</th><th>By</th><th>Bz</th></tr></thead><tbody id="navB"></tbody></table>
+          <div class="row"><h3>Virtual LiDAR</h3><output id="nearest"></output></div>
+          <canvas width="600" height="152" id="scanPlot" aria-label="Range by beam angle"></canvas>
+          <small id="scanLegend"></small>
+        </section>
+      </div>
+      <section class="volume" id="comparison" hidden></section>
+      <section class="volume">
+        <div class="row"><h2>Control history</h2>
+          <button id="navCSV">Telemetry CSV</button><button id="ampCSV">Currents CSV</button><button id="scanCSV">LiDAR CSV</button><button id="sessionJSON">Session JSON</button>
+        </div>
+        <p>Drag across a chart to inspect the same 5 ms sample in the map, instruments and field volume. Dashed currents belong to the negative-side windings. Finish computes the remaining steps. Exports cover all recorded samples, including those after the cursor.</p>
+        <div id="charts"></div>
+      </section>
+      <section class="volume methodology">
+        <h2>How the experiment works</h2>
+        <div class="navNotes">
+        <article><h3>Plan in the dish</h3><p>Set start and goal in millimetres or select a marker tool and click the XY map. Drag an obstacle to move it. Select one to change its dimensions or add sinusoidal travel. Generate uses the count, seed and width for new obstacles. Preset walls retain their dimensions. The dashed route uses the initial map. The solid line records motion. In a tank the clearance boxes show conservative extents.</p><p id="geometryNote"></p></article>
+        <article><h3>Choose a search method</h3><p>Grid methods use 0.8 mm spacing and eight neighbors in XY, or 2 mm and 26 neighbors in space. A* ranks cost plus distance, weighted A* multiplies the distance by 1.6, and Theta* shortcuts visible parents. Dijkstra ranks distance traveled, breadth-first search counts edges and greedy search ranks remaining distance.</p><p>RRT grows a tree. RRT* also improves parent choices and rewires neighbors. PRM builds a roadmap and uses Dijkstra to find a path. KD-trees accelerate neighbor queries. Sampling uses the chosen seed.</p></article>
+        <article><h3>Sense and actuate</h3><p>A* + DWA uses a holonomic dynamic window every 100 ms. It scores reachable velocities using predicted obstacle clearance, waypoint progress and a braking check against simulated range returns. It uses known geometry and motion. Other methods log scans while following a fixed route.</p><p>The Actuation tab sets the coil geometry and robot. Navigation drives all six windings independently with a fixed body dipole. Every 20 ms a damped least-squares mixer targets magnetic force and a bias field. The six currents share a scale factor to stay within ±2 A. The dipole and drag model integrates motion every 5 ms. Runs stop on contact, within 0.42 mm of the goal or at 60 s.</p></article>
+        </div>
+        <div class="navNotes">
+        <article><h3>Follow the search</h3><p>Run shows the expansion edges, the selected route and then magnetic motion. Use +1 edge to inspect the search or Route to skip ahead. Full tree pauses on the final parent of every discovered node, including the frontier. Trace node lets you select a projected node and follow its branch to the start. Old edges shows superseded links after a cost improvement or RRT* rewire. PRM draws the roadmap separately from the search tree. Tree JSON exports the current tree and its search history up to the selected step. The selected route need not be globally optimal. DWA evaluates local velocity candidates during motion.</p></article>
+        <article><h3>Navigate in depth</h3><p>The 3D presets use a separate 44 × 36 × 32 mm tank with neutral buoyancy and isotropic drag. Drag to orbit, or edit in XY and enter Z separately. The scan samples a Fibonacci sphere around the robot. The rotating bias helps excite different gradient directions. A geometric route can still lead to contact or timeout under limited current.</p></article>
+        <article><h3>Read the control loop</h3><p>With B = A(r) I and F = (∇B)ᵀm, the mixer fits the requested bias and drag-compensating force together. At each step the simulator applies magnetic torque m × B and integrates position and orientation. Planar motion uses a fixed bias and yaw. Spatial motion uses a rotating bias and a full body frame.</p></article>
+        </div>
+        <p>Teaching demonstration with synthetic layouts and illustrative coil parameters. The virtual LiDAR concept and planar microrobot setting draw on <a href="https://doi.org/10.1109/TRO.2026.3701578" target="_blank" rel="noopener noreferrer">Wang et al., IEEE Transactions on Robotics (2026)</a>. Classical planning references include <a href="https://github.com/AtsushiSakai/PythonRobotics" target="_blank" rel="noopener noreferrer">PythonRobotics</a> and the <a href="https://github.com/ubilabs/kd-tree-javascript" target="_blank" rel="noopener noreferrer">Ubilabs KD-tree</a>. All simulations and exports run locally. Currents CSV contains time in seconds followed by X+, X−, Y+, Y−, Z+, Z− in amperes. LiDAR CSV records capped ranges from the robot center. The session includes the start pose, geometry, search edges and complete recorded state history.</p>
+      </section>
+    </div>
     <nav class="configuration">
       <div class="row">
         <h2>Coil configuration</h2>
@@ -184,7 +285,7 @@ Microrobot.run(({time_s, position_mm}) =&gt; {
         ><button id="stopProgram" hidden>Stop program</button>
       </div>
     </section>
-    <section class="volume">
+    <section class="volume" id="fieldVolume">
       <div class="row">
         <h2>Spatial magnetic field</h2>
         <select id="layer" aria-label="Field contribution">
@@ -427,11 +528,17 @@ Microrobot.run(({time_s, position_mm}) =&gt; {
     </dialog>
     <script src="defaults.js"></script>
     <script src="physics.js"></script>
-    <script src="space.js"></script>
+    <script src="space.js?v=nav1"></script>
     <script src="mesh.js"></script>
-    <script src="body.js"></script>
+    <script src="body.js?v=nav1"></script>
     <script src="controller.js"></script>
-    <script src="drive.js"></script>
-    <script src="app.js"></script>
+    <script src="drive.js?v=nav1"></script>
+    <script src="app.js?v=nav1"></script>
+    <script src="kdTree.js"></script>
+    <script src="volume.js"></script>
+    <script src="planning.js"></script>
+    <script src="tracking.js"></script>
+    <script src="arena.js"></script>
+    <script src="navigation.js"></script>
   </body>
 </html>

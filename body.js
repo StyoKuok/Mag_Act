@@ -310,13 +310,13 @@ function createMesh() {
     water = surface(960, 960),
     bot = surface(960, 960),
     close = surface(920, 640);
-  function render(target, camera, dish) {
+  function render(target, camera, dish, bathOnly = false) {
     if (!meshes.length) return;
     if (dish) {
       glass(target, camera, true, true, ["Borosilicate"]);
       water(target, camera, true, true, ["Water"]);
-      bot(target, camera, false, true);
+      if (!bathOnly) bot(target, camera, false, true);
     } else close(target, camera, false, false);
   }
-  return { render };
+  return { render, bath: (target, camera) => render(target, camera, true, true), robot: (target, camera) => bot(target, camera, false, true) };
 }
