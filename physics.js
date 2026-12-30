@@ -51,6 +51,58 @@ const Lab = (() => {
       45;
     const linear = params.drag_Ns_m * Math.cbrt(ratio);
     const rotational = params.drag_rot_Nms * ratio;
+    // Coefficients refer to the body axes, independent of moment orientation.
+    const [side = 1, normal = 1] = params.dragRatios ?? [];
+    if (![side, normal].every((v) => Number.isFinite(v) && v > 0))
+      throw Error("Drag ratios must be positive and finite.");
+    const resistance = [linear, linear * side, linear * normal];
+    function bodyAxes(s) {
+      if (s.R) return s.R;
+      const c = Math.cos(s.yaw),
+        u = Math.sin(s.yaw);
+      return [
+        [c, u],
+        [-u, c],
+      ];
+    }
+    const world = (axes, values) =>
+      values.map((_, j) =>
+        axes.reduce((v, axis, i) => v + axis[j] * values[i], 0),
+      );
+    function dragForce(s) {
+      const vel = s.R ? [s.vx, s.vy, s.vz] : [s.vx, s.vy];
+      if (side === 1 && (!s.R || normal === 1))
+        return vel.map((v) => -linear * v);
+      const axes = bodyAxes(s);
+      return world(
+        axes,
+        axes.map((axis, i) => -resistance[i] * dot(axis, vel)),
+      );
+    }
+    // Integrate each principal direction exactly with force and orientation
+    // held at the start of the substep, then return to lab coordinates.
+    function translate(s, F, dt) {
+      const axes = bodyAxes(s),
+        keys = s.R ? ["x", "y", "z"] : ["x", "y"];
+      const vel = keys.map((k) => s["v" + k]);
+      const dv = [],
+        dx = [];
+      for (const [i, axis] of axes.entries()) {
+        const c = resistance[i],
+          tau = mass / c;
+        const v = dot(axis, vel),
+          terminal = dot(axis, F) / c;
+        const change = (terminal - v) * -Math.expm1(-dt / tau);
+        dv.push(change);
+        dx.push(terminal * dt - tau * change);
+      }
+      const deltaV = world(axes, dv),
+        deltaX = world(axes, dx);
+      keys.forEach((k, i) => {
+        s[k] += deltaX[i];
+        s["v" + k] += deltaV[i];
+      });
+    }
     const limit = 0.001 * (23.91 - Math.hypot(robot.length, robot.width) / 2);
     const coils = [];
     for (let k = 0; k < 3; k++)
@@ -124,7 +176,7 @@ const Lab = (() => {
       return v;
     }
     function observe(state, I, disturbance) {
-      const { x, y, yaw, vx, vy, w } = state;
+      const { x, y, yaw, w } = state;
       const z = state.z ?? 0,
         A = map(x, y, z),
         B = field(A, I),
@@ -135,19 +187,26 @@ const Lab = (() => {
         const { gain, bias, gradient, origin } = disturbance;
         for (let k = 0; k < 3; k++) {
           B[k] = gain * B[k] + bias[k];
-          if (gradient) B[k] += gradient[3*k]*(x-origin[0]) +
-            gradient[3*k+1]*(y-origin[1]) + gradient[3*k+2]*(z-origin[2]);
+          if (gradient)
+            B[k] +=
+              gradient[3 * k] * (x - origin[0]) +
+              gradient[3 * k + 1] * (y - origin[1]) +
+              gradient[3 * k + 2] * (z - origin[2]);
         }
       }
       function diff(dx, dy, dz = 0) {
         const p = field(map(x + dx, y + dy, z + dz), I),
           q = field(map(x - dx, y - dy, z - dz), I);
         const axis = dx ? 0 : dy ? 1 : 2;
-        return p.map((val, i) => ((disturbance?.gain ?? 1) * (val - q[i])) / (2 * h)
-          + (disturbance?.gradient?.[3*i+axis] ?? 0));
+        return p.map(
+          (val, i) =>
+            ((disturbance?.gain ?? 1) * (val - q[i])) / (2 * h) +
+            (disturbance?.gradient?.[3 * i + axis] ?? 0),
+        );
       }
       const dx = diff(h, 0),
         dy = diff(0, h);
+      const viscous = dragForce(state);
       const bearing = yaw + (robot.azimuth * Math.PI) / 180,
         pitch = (robot.elevation * Math.PI) / 180;
       let m =
@@ -178,7 +237,7 @@ const Lab = (() => {
         const dz = diff(0, 0, h),
           F = [dx, dy, dz].map((col) => dot(col, m));
         const T = robot.model === "induced" ? [0, 0, 0] : cross(m, B);
-        const vel = [vx, vy, state.vz];
+
         return {
           A,
           m,
@@ -189,12 +248,12 @@ const Lab = (() => {
           dz,
           T,
           tau: T[2],
-          net: F.map((f, i) => f - linear * vel[i]),
+          viscous,
+          net: F.map((f, i) => f + viscous[i]),
         };
       }
       const F = [dx, dy].map((d) => d.reduce((s, x, i) => s + x * m[i], 0));
-      const tau = robot.model === "induced" ? 0 : m[0] * B[1] - m[1] * B[0],
-        c = linear;
+      const tau = robot.model === "induced" ? 0 : m[0] * B[1] - m[1] * B[0];
       return {
         A,
         m,
@@ -203,7 +262,8 @@ const Lab = (() => {
         tau,
         dx,
         dy,
-        net: [F[0] - c * vx, F[1] - c * vy],
+        viscous,
+        net: F.map((f, i) => f + viscous[i]),
         torque: tau - rotational * w,
       };
     }
@@ -212,6 +272,8 @@ const Lab = (() => {
         c = linear,
         drag = mass / c,
         decay = Math.exp(-dt / drag);
+      const directional = side !== 1 || (state.R && normal !== 1);
+      if (directional) translate(state, a.F, dt);
       if (state.R) {
         const relaxation = inertia / rotational;
         const rotation = state.omega.map((w, k) => {
@@ -237,6 +299,7 @@ const Lab = (() => {
           state.w -= diff;
         }
       }
+      if (directional) return;
       for (const [i, key] of (state.R
         ? ["x", "y", "z"]
         : ["x", "y"]
@@ -297,6 +360,8 @@ const Lab = (() => {
       script,
       gains,
       linear,
+      resistance,
+      dragForce,
       rotational,
       mass,
       inertia,

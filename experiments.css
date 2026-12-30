@@ -80,6 +80,39 @@
   min-width: 94px;
   text-align: right;
 }
+#race #dragSettings {
+  padding: 6px 0 10px;
+  border-bottom: 1px solid var(--edge);
+  margin-bottom: 5px;
+}
+#race #dragSettings input {
+  width: 76px;
+}
+#dragCoefficients {
+  color: #226855;
+}
+#race #dragCharts {
+  margin-left: auto;
+}
+#signals.dragFirst > div:nth-child(n + 7) {
+  order: -1;
+}
+#signalKey {
+  scroll-margin-top: 76px;
+  padding: 8px 0 0;
+  font-weight: bold;
+}
+#signals .readings {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 14px;
+  font-variant-numeric: tabular-nums;
+  font-weight: bold;
+}
+#signals .readings span:empty {
+  display: none;
+}
 #lanes,
 #signals {
   display: grid;
@@ -208,6 +241,13 @@
     position: sticky;
     left: 0;
     background: #e9f0f3;
+  }
+  #race #dragCharts {
+    margin-left: 0;
+  }
+  #race #dragSettings label {
+    width: 100%;
+    justify-content: space-between;
   }
   #race #perturb label,
   #race #perturb label:has(#gradientNoise) {

@@ -203,7 +203,10 @@ const NavigationMotion = (() => {
       options.execution === "flutter"
         ? createNoise(options, !!map.volume)
         : null;
-    let maxError = 0;
+    let maxError = 0,
+      peakDrag = 0,
+      peakTransverse = 0,
+      dragWork = 0;
     let prediction = null,
       disturbance,
       effort = 0,
@@ -352,6 +355,26 @@ const NavigationMotion = (() => {
           ? flutter(nominal.B, t, options, noise(t), [s.x, s.y, s.z])
           : undefined;
       const a = disturbance ? sim.observe(s, amps, disturbance) : nominal;
+      // Force in N, velocity stored in mm/s. Resolve perpendicular to the
+      // instantaneous direction of travel, including vertical motion in XYZ.
+      let dragMagnitude, transverse, dragPower;
+      if (!ideal) {
+        dragMagnitude = Math.hypot(...a.viscous);
+        const speed2 = dot(vel, vel),
+          workRate = dot(a.viscous, vel);
+        dragPower = -workRate * 0.001;
+        transverse =
+          speed2 > 0
+            ? Math.hypot(
+                ...a.viscous.map((f, i) => f - (vel[i] * workRate) / speed2),
+              )
+            : 0;
+        if (transverse < 1e-12 * dragMagnitude) transverse = 0;
+        peakDrag = Math.max(peakDrag, dragMagnitude);
+        peakTransverse = Math.max(peakTransverse, transverse);
+        if (rows.length)
+          dragWork += dt * 0.5 * (rows.at(-1).dragPower + dragPower);
+      }
       const error = crossTrack(p, original);
       squared += error * error;
       maxError = Math.max(maxError, error);
@@ -365,6 +388,13 @@ const NavigationMotion = (() => {
         amps,
         B: a.B,
         F: a.F,
+        viscous: a.viscous,
+        dragMagnitude,
+        transverse,
+        dragPower,
+        peakDrag: ideal ? undefined : peakDrag,
+        peakTransverse: ideal ? undefined : peakTransverse,
+        dragWork: ideal ? undefined : dragWork,
         tau: a.tau,
         vel,
         clearance,

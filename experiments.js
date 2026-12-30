@@ -15,9 +15,11 @@ function createExperiments(editor) {
     "flutterHz",
     "gradientNoise",
     "noiseSeed",
+    "sideDrag",
+    "normalDrag",
     "raceWidth",
   ];
-  const base = [2.5, 2, 1, 1, 24, 30, 0.5, 6, 18, 8];
+  const base = [2.5, 2, 1, 1, 24, 30, 0.5, 6, 18, 1.5, 2, 8];
   const noiseInfo = {
     ou: [
       "Cutoff · Hz",
@@ -59,7 +61,7 @@ function createExperiments(editor) {
     missing:
       "Restore the missing pair and compare guidance. Removed windings always receive zero current.",
     weak: "Increase the moment to see when the current limit stops dominating the motion.",
-    drag: "Compare the actual position with the brown reference at the same instant. Try a drag multiplier of one.",
+    drag: "Set Side / forward to 1 for identical magnetic runs. Try 1.5 or 2, then inspect transverse drag and clearance.",
     flutter:
       "Compare the orange trail with the green nominal trace. Try Gradient at 0 and 10 mT/m, then change the noise seed.",
   };
@@ -98,6 +100,7 @@ function createExperiments(editor) {
     step = 0,
     fast = false,
     byPlanner = false,
+    byDrag = false,
     dirty = true;
   let az = -1.02,
     el = 0.54,
@@ -151,6 +154,7 @@ function createExperiments(editor) {
   function defaults() {
     ids.forEach((id, i) => ($(id).value = base[i]));
     $("noiseModel").value = "ou";
+    $("dragModel").value = "isotropic";
     $("raceRemove").value = "";
     $("raceDrive").value = "magnetic";
   }
@@ -198,7 +202,7 @@ function createExperiments(editor) {
     if (key === "limited") $("raceLimit").value = 0.32;
     if (key === "weak") $("raceMoment").value = 0.2;
     if (key === "missing") $("raceRemove").value = "X";
-    if (key === "drag") $("raceDrag").value = 3;
+    byDrag = key === "drag";
     if (key === "flutter") $("gradientNoise").value = 10;
     reset();
   }
@@ -209,6 +213,7 @@ function createExperiments(editor) {
       return;
     }
     if (example === "planners") {
+      byDrag = false;
       byPlanner = true;
       defaults();
       $("challenge").value = "custom";
@@ -236,13 +241,22 @@ function createExperiments(editor) {
   }
   function controls() {
     $("planners").classList.toggle("on", byPlanner);
-    $("executions").classList.toggle("on", !byPlanner);
+    $("executions").classList.toggle("on", !byPlanner && !byDrag);
+    $("compareDrag").classList.toggle("on", byDrag);
+    $("dragChoice").hidden = byDrag;
+    const directional = byDrag || $("dragModel").value === "body";
+    $("sideControl").hidden = !directional;
+    $("normalControl").hidden = !directional || !map.volume;
+    $("signals").classList.toggle("dragFirst", directional);
+    $("perturb").hidden = byDrag;
+    $("traceName").textContent = byDrag ? "Isotropic trace" : "Nominal trace";
     $("commonPlan").hidden = byPlanner;
     $("commonDrive").hidden = !byPlanner;
     $("ghostLabel").hidden = byPlanner;
     $("passageControl").hidden = map.env !== "Passage";
     $("nominalLabel").hidden = byPlanner;
-    const inactive = byPlanner && $("raceDrive").value !== "flutter";
+    const inactive =
+      byDrag || (byPlanner && $("raceDrive").value !== "flutter");
     const model = $("noiseModel").value;
     const [rateLabel, hint] = noiseInfo[model];
     $("rateLabel").textContent = rateLabel;
@@ -261,8 +275,13 @@ function createExperiments(editor) {
     $("flutterHz").disabled = inactive || model === "white";
     $("noiseSeed").disabled = $("resample").disabled =
       inactive || model === "periodic";
-    names[2] = $("noiseModel").selectedOptions[0].textContent;
-    $("raceHint").textContent = hints[$("challenge").value];
+    names[1] = byDrag ? "Isotropic drag" : "Nominal field";
+    names[2] = byDrag
+      ? "Directional drag"
+      : $("noiseModel").selectedOptions[0].textContent;
+    $("raceHint").textContent = byDrag
+      ? hints.drag
+      : hints[$("challenge").value];
     for (const [i, c] of cards.entries()) {
       c.sel.hidden = !byPlanner;
       c.el.querySelector("h3").textContent = byPlanner
@@ -326,6 +345,9 @@ function createExperiments(editor) {
     controls();
     $("raceClock").textContent = "Planning…";
     $("raceTable").textContent = "";
+    $("signalKey").textContent = "";
+    for (const span of $("signals").querySelectorAll(".readings span"))
+      span.textContent = "";
     $("raceNote").textContent = "";
     $("raceSeek").max = 0;
     for (const c of $("signals").querySelectorAll("canvas"))
@@ -343,6 +365,8 @@ function createExperiments(editor) {
       hz,
       gradientNoise,
       noiseSeed,
+      side,
+      normal,
     ] = ids.map((id, i) => {
       const e = $(id),
         x = clamp(
@@ -374,6 +398,20 @@ function createExperiments(editor) {
     device.drag_rot_Nms *= drag;
     device.moment_Am2 *= moment;
     device.robot.remanence *= moment;
+    const directionDependent = byDrag || $("dragModel").value === "body";
+    const ratios = [
+      directionDependent ? side : 1,
+      directionDependent && map.volume ? normal : 1,
+    ];
+    const coefficients = [1, ...ratios]
+      .slice(0, map.volume ? 3 : 2)
+      .map((x) => (x * drag * sim.linear * 1000).toFixed(3));
+    $("dragCoefficients").textContent =
+      (byDrag ? "Directional · " : "") +
+      (map.volume ? "Forward / side / normal" : "Forward / side") +
+      " · " +
+      coefficients.join(" / ") +
+      " mN·s/m";
     const methods = cards.map((c) =>
       byPlanner ? c.sel.value : $("raceMethod").value,
     );
@@ -383,17 +421,33 @@ function createExperiments(editor) {
       if (generation !== epoch) return;
       models = methods.map((method, i) => {
         const plan = plans[unique.indexOf(method)];
+        const execution = byPlanner
+          ? $("raceDrive").value
+          : byDrag && i === 2
+            ? "magnetic"
+            : types[i];
+        const dragRatios =
+          execution === "ideal" || (byDrag && i === 1) ? [1, 1] : ratios;
+        const trialDevice = { ...device, dragRatios };
         const options = {
           ...settings,
           method,
-          execution: byPlanner ? $("raceDrive").value : types[i],
+          execution,
+          dragRatios,
         };
-        const model = { plan, device, options, error: plan.reason, run: null };
+        const model = {
+          plan,
+          device: trialDevice,
+          lane: i,
+          options,
+          error: plan.reason,
+          run: null,
+        };
         if (!plan.reason) {
           try {
             model.run = N.begin(
-              Lab.create(device, true),
-              device,
+              Lab.create(trialDevice, true),
+              trialDevice,
               map,
               plan.path,
               options,
@@ -440,13 +494,19 @@ function createExperiments(editor) {
     choose($("raceLayout").value);
     reset();
   };
-  $("planners").onclick = () => {
-    byPlanner = true;
+  function switchMode(planners, drag) {
+    if (byDrag && !drag && $("challenge").value === "drag")
+      $("challenge").value = "custom";
+    byPlanner = planners;
+    byDrag = drag;
     reset();
-  };
-  $("executions").onclick = () => {
-    byPlanner = false;
-    reset();
+  }
+  $("planners").onclick = () => switchMode(true, false);
+  $("executions").onclick = () => switchMode(false, false);
+  $("compareDrag").onclick = () => switchMode(false, true);
+  $("dragCharts").onclick = () => {
+    $("signals").classList.add("dragFirst");
+    $("signalKey").scrollIntoView({ block: "start" });
   };
   $("noFlutter").onclick = () => {
     $("swing").value = $("ripple").value = $("gradientNoise").value = 0;
@@ -466,6 +526,7 @@ function createExperiments(editor) {
   };
   for (const id of [
     ...ids,
+    "dragModel",
     "noiseModel",
     "raceMethod",
     "raceDrive",
@@ -562,6 +623,21 @@ function createExperiments(editor) {
     ["Tracking error · RMS", "mm", (_, r) => r?.rms],
     ["Tracking error · peak", "mm", (_, r) => r?.maxError],
     [
+      "Peak viscous drag",
+      "µN",
+      (_, r) => (r?.peakDrag == null ? null : r.peakDrag * 1e6),
+    ],
+    [
+      "Peak transverse drag",
+      "µN",
+      (_, r) => (r?.peakTransverse == null ? null : r.peakTransverse * 1e6),
+    ],
+    [
+      "Drag energy loss",
+      "nJ",
+      (_, r) => (r?.dragWork == null ? null : r.dragWork * 1e9),
+    ],
+    [
       "Offset from ideal",
       "mm",
       (m, r) =>
@@ -601,9 +677,7 @@ function createExperiments(editor) {
     ],
   ];
   const title = (m) =>
-    byPlanner
-      ? P.methods[m.options.method]
-      : names[types.indexOf(m.options.execution)];
+    byPlanner ? P.methods[m.options.method] : names[m.lane];
   const outcome = (m) =>
     m.error || stopped(m) || (phase === "search" ? "Ready" : "In progress");
   function table() {
@@ -652,6 +726,9 @@ function createExperiments(editor) {
     ["Speed · mm/s", (r) => Math.hypot(...r.vel), false],
     ["Clearance · mm", (r) => r.clearance, false],
     ["Peak winding · A", (r) => Math.max(...r.amps.map(Math.abs)), true],
+    ["Viscous drag · µN", (r) => r.dragMagnitude * 1e6, true],
+    ["Transverse drag · µN", (r) => r.transverse * 1e6, true],
+    ["Drag power loss · nW", (r) => r.dragPower * 1e9, true],
   ];
   for (const [title] of plots) {
     const pane = document.createElement("div");
@@ -662,6 +739,14 @@ function createExperiments(editor) {
       title +
       '"></canvas>';
     $("signals").append(pane);
+    const readout = document.createElement("div");
+    readout.className = "readings";
+    for (const color of colors) {
+      const span = document.createElement("span");
+      span.style.color = color;
+      readout.append(span);
+    }
+    pane.append(readout);
     const canvas = pane.querySelector("canvas");
     const scrub = (e) => {
       if (!ready) return;
@@ -681,6 +766,17 @@ function createExperiments(editor) {
     };
   }
   function charts() {
+    if (!$("signalKey").children.length) {
+      $("signalKey").append(document.createElement("span"));
+      models.forEach((m, i) => {
+        const key = document.createElement("span");
+        key.style.color = colors[i];
+        key.textContent = (i === 1 ? "┄ " : "━ ") + title(m);
+        $("signalKey").append(key);
+      });
+    }
+    $("signalKey").firstChild.textContent =
+      "Cursor · " + (step * N.dt).toFixed(3) + " s";
     const end = Math.max(1, current()),
       stride = Math.max(1, Math.ceil(end / 620));
     const x = (i) => 78 + (614 * i) / end;
@@ -689,6 +785,16 @@ function createExperiments(editor) {
         .children[j].querySelector("canvas")
         .getContext("2d");
       c.clearRect(0, 0, 720, 215);
+      const readout = $("signals").children[j].querySelector(".readings");
+      models.forEach((m, i) => {
+        const r = at(m);
+        const value =
+          !r || (mag && m.options.execution === "ideal") ? null : get(r);
+        readout.children[i].textContent =
+          value == null
+            ? ""
+            : value.toFixed(3) + (step >= m.run.rows.length ? " (end)" : "");
+      });
       let hi = 0.01,
         lo = 0;
       const samples = models.map((m) => {
@@ -866,7 +972,13 @@ function createExperiments(editor) {
           ? ""
           : m.options.execution === "ideal"
             ? "Speed " + Math.hypot(...r.vel).toFixed(2) + " mm/s"
-            : "B azimuth " + azimuth + extra;
+            : byDrag
+              ? "Drag " +
+                (r.dragMagnitude * 1e6).toFixed(2) +
+                " µN · transverse " +
+                (r.transverse * 1e6).toFixed(2) +
+                " µN"
+              : "B azimuth " + azimuth + extra;
       if (r && !searching) {
         const offset = document.createElement("div");
         offset.textContent =
@@ -916,6 +1028,9 @@ function createExperiments(editor) {
         "ripple_pct",
         "gradient_mT_per_m",
         "rate_per_s",
+        "drag_multiplier",
+        "side_over_forward",
+        "normal_over_forward",
         ...metrics.map(([label, unit]) => label + " " + unit),
       ],
     ];
@@ -936,6 +1051,13 @@ function createExperiments(editor) {
               settings.noiseModel === "white" ? "" : settings.hz,
             ]
           : ["", "", "", "", "", ""]),
+        ...(m.options.execution === "ideal"
+          ? ["", "", ""]
+          : [
+              settings.drag,
+              m.options.dragRatios[0],
+              map.volume ? m.options.dragRatios[1] : "",
+            ]),
         ...metrics.map(([, , get]) => get(m, r)),
       ]);
     }
@@ -947,10 +1069,12 @@ function createExperiments(editor) {
       dt_s: N.dt,
       cursor_s: step * N.dt,
       device: models[0].device,
+      comparison: byDrag ? "drag" : byPlanner ? "planners" : "execution",
       units:
-        "Map mm, time s, velocity mm/s, B tesla, force N, winding currents A, squared current integral A² s, phase radians, swing degrees, ripple percent, gradientNoise mT/m, hz per second, disturbance angle radians, gradient T/m (row-major), origin m, bias tesla",
+        "Map mm, time s, velocity mm/s, B tesla, force N, winding currents A, squared current integral A² s, phase radians, swing degrees, ripple percent, gradientNoise mT/m, hz per second, disturbance angle radians, gradient T/m (row-major), origin m, bias tesla, viscous vector and transverse magnitude N, dragPower W, dragWork J, dragRatios side/forward and normal/forward",
       trials: models.map((m) => ({
         options: m.options,
+        device: m.device,
         plan: m.plan,
         status: m.error || m.run?.status || "Incomplete",
         records: m.run?.rows.map(({ candidates, prediction, ...r }, i) => ({

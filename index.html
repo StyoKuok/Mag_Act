@@ -6,7 +6,7 @@
   <link rel="icon" href="gripper.png" />
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="navigation.css" />
-  <link rel="stylesheet" href="experiments.css?v=noise1" />
+  <link rel="stylesheet" href="experiments.css?v=drag1" />
   <body>
     <header>
       <h1>Magnetically Controlled Microrobot</h1>
@@ -24,6 +24,7 @@
             <h2>Navigation experiments</h2>
             <button id="planners">Compare planners</button>
             <button id="executions" class="on">Compare execution</button>
+            <button id="compareDrag">Compare drag</button>
             <select id="challenge" aria-label="Challenge">
               <option value="custom">Current map</option>
               <option value="narrow">The Narrow Passage</option>
@@ -49,6 +50,14 @@
             <label>Remove pair<select id="raceRemove"><option value="">None</option><option value="X">X</option><option value="Y">Y</option><option value="Z">Z</option></select></label>
             <label id="passageControl" hidden>Gap · mm<input type="number" id="raceWidth" min="4" max="20" step=".2" value="8"></label>
           </div>
+          <div class="row" id="dragSettings">
+            <label id="dragChoice">Resistance<select id="dragModel"><option value="isotropic">Isotropic</option><option value="body">Body axes</option></select></label>
+            <label id="sideControl">Side / forward<input id="sideDrag" type="number" min="0.25" max="8" step=".05" value="1.5"></label>
+            <label id="normalControl">Normal / forward<input id="normalDrag" type="number" min="0.25" max="8" step=".05" value="2"></label>
+            <small id="dragCoefficients"></small>
+            <button id="dragCharts">View drag curves ↓</button>
+            <button id="defaultsRace">Reset settings</button>
+          </div>
           <div class="row" id="perturb">
             <label>Field noise<select id="noiseModel">
               <option value="ou" selected>Correlated noise (OU)</option>
@@ -66,7 +75,6 @@
             <div class="row">
               <button id="resample">New seed</button>
               <button id="noFlutter">Zero noise</button>
-              <button id="defaultsRace">Reset settings</button>
             </div>
           </div>
           <p id="noiseHint" aria-live="polite"></p>
@@ -91,19 +99,21 @@
             <label><input type="checkbox" id="raceRays" checked>LiDAR</label>
             <label><input type="checkbox" id="raceForecast" checked>Prediction</label>
             <label id="ghostLabel"><input type="checkbox" id="ghost" checked>Ideal trace</label>
-            <label id="nominalLabel"><input type="checkbox" id="nominalTrace" checked>Nominal trace</label>
+            <label id="nominalLabel"><input type="checkbox" id="nominalTrace" checked><span id="traceName">Nominal trace</span></label>
             <small>Dashed blue · plan &nbsp; White / violet · nominal / applied B &nbsp; Magenta · MPC</small>
           </div>
           <div id="raceTable"></div>
           <div class="row"><h3>Field and motion over time</h3><button id="raceCSV">Metrics CSV</button><button id="raceJSON">Experiment JSON</button></div>
+          <div id="signalKey" class="row"></div>
           <div id="signals"></div>
+          <p id="dragCaption">Viscous forces are shown for the magnetic runs. Transverse drag is the magnitude of the force perpendicular to the current velocity. Select a point on any plot to inspect the recorded motion.</p>
           <p id="raceNote"></p>
         </section>
         <section class="volume">
           <h2>How to read the comparison</h2>
           <div class="navNotes">
             <article><h3>One clock, one environment</h3><p>Compare planners uses a shared scene, pose, seed, robot and actuation settings. Compare execution reuses one global route. The ideal reference follows its arc length at the requested speed. With DWA or MPC, the ideal robot applies local commands instantly. Magnetic runs integrate six winding currents with inertia and viscous drag. A stopped panel freezes at its final sample.</p>
-            <p>The XY compass shows the nominal field in slate and the applied field in violet, with a shared scale within each dial. The dotted brown reference shows the ideal run at the same time. The dashed green trace in the disturbed view follows nominal magnetic motion. Use Edit map for obstacle shapes, motion and endpoints. Drag any 3D view to rotate all three. Parameter changes start a new comparison. The Actuation tab supplies the original coil geometry and body.</p></article>
+            <p>The XY compass shows the nominal field in slate and the applied field in violet, with a shared scale within each dial. The dotted brown reference shows the ideal run at the same time. The dashed green trace in the right panel follows the middle magnetic run. Use Edit map for obstacle shapes, motion and endpoints. Drag any 3D view to rotate all three. Parameter changes start a new comparison. The Actuation tab supplies the original coil geometry and body.</p></article>
             <article><h3>Disturb the field</h3><p>Every 5 ms, the field at the robot becomes B′ = g Rz(θ) B. Swing scales the azimuth change θ. Ripple scales the fractional change in gain g, with a minimum gain of 0.02. These are standard deviations before clipping for Gaussian and OU noise. Other models use them as amplitude scales.</p>
             <p>A uniform bias sets the local field direction. A spatial gradient H changes the force directly, including sideways. During each step the field varies with position as g B(r) + b + H(r − r₀), so F = (g ∇B + H)ᵀ m for a permanent dipole. H is symmetric and trace-free. Gradient sets the scale of two independent coefficients in XY or five in XYZ. Set it to zero to isolate swing and ripple.</p>
             <p>These are synthetic disturbances. A noise seed reproduces the same time series across planners without changing the map. New seed draws a different sequence. Replay uses the recorded samples.</p>
@@ -111,6 +121,9 @@
             <article><h3>Predict a crossing</h3><p>A* supplies the initial route. DWA scores constant reachable velocities over 0.7 s. MPC optimizes 16 successive velocity commands over 1.6 s with a first-order drag model. Every 100 ms it shifts the previous solution, tests detours and waits, then improves blocks of commands. Only the first command is applied.</p>
             <p>Both use known obstacle motion. <a href="https://github.com/AtsushiSakai/PythonRobotics/blob/master/PathPlanning/TimeBasedPathPlanning/SpaceTimeAStar.py" target="_blank" rel="noopener noreferrer">Space-time A*</a> searches over position and arrival time with wait actions. It schedules axis-aligned steps of 1.6 mm in XY or 2 mm in XYZ at the requested speed, with a final connection to the goal. Magnetic tracking uses the schedule for moving scenes and follows waypoints without a deadline on static maps. Its 60 s horizon and 16,000 expansion budget bound the search. MPC penalizes predicted contact, tracking error and command changes. Translucent obstacles mark future positions at 0.4 s intervals. Predictions are approximate and can fail. See the <a href="https://github.com/AtsushiSakai/PythonRobotics/tree/master/PathTracking/model_predictive_speed_and_steer_control" target="_blank" rel="noopener noreferrer">PythonRobotics MPC example</a> for a vehicle formulation.</p></article>
           </div>
+          <h3>Why can viscous drag change the route?</h3>
+          <p>In still fluid, the linear model is Fᵈ = −R diag(c₁, c₂, c₃) Rᵀ v. The columns of R follow the robot’s forward, sideways and body-normal axes. Drag scales the reference coefficient c₁ and the rotational resistance. The two ratios set c₂/c₁ and c₃/c₁. Planar motion uses only the first two axes. The ratios are illustrative and can represent shape or confinement effects.</p>
+          <p>Compare drag uses the same route and controller settings and disables field noise. Each magnetic run closes its own feedback loop. With equal coefficients, drag opposes velocity exactly. With unequal coefficients, the force can also turn the velocity. The transverse component does no work. Total translational power lost to drag is −Fᵈ · v ≥ 0. Its time integral gives the dissipated energy. Rotational losses are excluded.</p>
           <p>Search time covers initial planning in this browser. Search animation replays recorded events with normalized progress. Expansions count graph nodes whose successors were examined, or accepted extensions for RRT variants. PRM construction links are excluded. Offset from ideal compares positions at the same time, including progress delays. Tracking error measures distance to the nearest point on the initial path, independent of timing. The table reports its RMS and peak. The current integral sums I² across all six commanded currents over simulated seconds. It has units of A²·s and does not include winding resistance. A dash indicates an inapplicable measurement.</p>
         </section>
       </div>
@@ -626,7 +639,7 @@ Microrobot.run(({time_s, position_mm}) =&gt; {
       </form>
     </dialog>
     <script src="defaults.js"></script>
-    <script src="physics.js?v=noise1"></script>
+    <script src="physics.js?v=drag1"></script>
     <script src="space.js?v=nav1"></script>
     <script src="mesh.js"></script>
     <script src="body.js?v=lab2"></script>
@@ -637,9 +650,9 @@ Microrobot.run(({time_s, position_mm}) =&gt; {
     <script src="volume.js"></script>
     <script src="planning.js?v=lab2"></script>
     <script src="mpc.js"></script>
-    <script src="tracking.js?v=noise1"></script>
-    <script src="arena.js?v=noise1"></script>
-    <script src="experiments.js?v=noise1"></script>
+    <script src="tracking.js?v=drag1"></script>
+    <script src="arena.js?v=drag1"></script>
+    <script src="experiments.js?v=drag1"></script>
     <script src="navigation.js?v=lab2"></script>
   </body>
 </html>
