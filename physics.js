@@ -129,15 +129,22 @@ const Lab = (() => {
         A = map(x, y, z),
         B = field(A, I),
         h = 1e-5;
-      // Uniform external bias changes torque, while winding gain also
-      // scales the spatial derivatives. Hold both fixed during each step.
-      if (disturbance)
-        for (let k = 0; k < 3; k++)
-          B[k] = disturbance.gain * B[k] + disturbance.bias[k];
+      // Local affine field B' = g B + b + H (r - r0). The same H enters
+      // the force Jacobian and the field at all intermediate integration poses.
+      if (disturbance) {
+        const { gain, bias, gradient, origin } = disturbance;
+        for (let k = 0; k < 3; k++) {
+          B[k] = gain * B[k] + bias[k];
+          if (gradient) B[k] += gradient[3*k]*(x-origin[0]) +
+            gradient[3*k+1]*(y-origin[1]) + gradient[3*k+2]*(z-origin[2]);
+        }
+      }
       function diff(dx, dy, dz = 0) {
         const p = field(map(x + dx, y + dy, z + dz), I),
           q = field(map(x - dx, y - dy, z - dz), I);
-        return p.map((val, i) => ((disturbance?.gain ?? 1) * (val - q[i])) / (2 * h));
+        const axis = dx ? 0 : dy ? 1 : 2;
+        return p.map((val, i) => ((disturbance?.gain ?? 1) * (val - q[i])) / (2 * h)
+          + (disturbance?.gradient?.[3*i+axis] ?? 0));
       }
       const dx = diff(h, 0),
         dy = diff(0, h);

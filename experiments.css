@@ -43,8 +43,33 @@
 #race #perturb {
   padding: 3px 0;
 }
-#race #perturb input {
-  width: 76px;
+#race #perturb label {
+  display: grid;
+  gap: 3px;
+  font-size: 15px;
+  color: #375765;
+  flex: 1 0 88px;
+}
+#race #perturb label:has(select) {
+  flex: 1.6 0 178px;
+}
+#race #perturb label:has(#gradientNoise) {
+  flex-basis: 112px;
+}
+#race #perturb input,
+#race #perturb select {
+  width: 100%;
+}
+#race #perturb .row {
+  gap: 6px;
+  align-self: end;
+}
+#race #noiseHint {
+  margin: 6px 0 0;
+  color: #226855;
+}
+#race #perturb:has(#flutterHz[hidden]) #rateLabel {
+  padding: 8px 0;
 }
 #raceHint,
 #raceNote {
@@ -184,15 +209,12 @@
     left: 0;
     background: #e9f0f3;
   }
-  #race #perturb label {
-    justify-content: space-between;
-    min-width: 44%;
+  #race #perturb label,
+  #race #perturb label:has(#gradientNoise) {
+    flex-basis: 42%;
   }
-  #race #perturb b {
-    width: 100%;
-  }
-  #race #perturb input {
-    width: 64px;
+  #race #perturb label:has(select) {
+    flex-basis: 100%;
   }
 }
 

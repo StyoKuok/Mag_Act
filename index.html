@@ -6,7 +6,7 @@
   <link rel="icon" href="gripper.png" />
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="navigation.css" />
-  <link rel="stylesheet" href="experiments.css" />
+  <link rel="stylesheet" href="experiments.css?v=noise1" />
   <body>
     <header>
       <h1>Magnetically Controlled Microrobot</h1>
@@ -34,14 +34,14 @@
               <option value="missing">The Missing Coil</option>
               <option value="weak">The Weak Magnet</option>
               <option value="drag">The Viscous Medium</option>
-              <option value="flutter">Field Flutter</option>
+              <option value="flutter">Field Noise</option>
             </select>
             <a href="#navigation">Edit map</a>
           </div>
           <div class="row" id="raceSettings">
             <label>Layout<select id="raceLayout"></select></label>
             <label id="commonPlan">Planner<select id="raceMethod"></select></label>
-            <label id="commonDrive" hidden>Execution<select id="raceDrive"><option value="ideal">Ideal kinematics</option><option value="magnetic" selected>Nominal field</option><option value="flutter">Field flutter</option></select></label>
+            <label id="commonDrive" hidden>Execution<select id="raceDrive"><option value="ideal">Ideal kinematics</option><option value="magnetic" selected>Nominal field</option><option value="flutter">Disturbed field</option></select></label>
             <label>Speed · mm/s<input type="number" id="raceSpeed" min=".5" max="5" step=".1" value="2.5"></label>
             <label>Limit · A<input type="number" id="raceLimit" min=".01" max="2" step=".05" value="2"></label>
             <label>Moment · ×<input type="number" id="raceMoment" min=".01" max="3" step=".05" value="1"></label>
@@ -50,13 +50,26 @@
             <label id="passageControl" hidden>Gap · mm<input type="number" id="raceWidth" min="4" max="20" step=".2" value="8"></label>
           </div>
           <div class="row" id="perturb">
-            <b>Field flutter</b>
+            <label>Field noise<select id="noiseModel">
+              <option value="ou" selected>Correlated noise (OU)</option>
+              <option value="ripple">Random ripple</option>
+              <option value="white">Gaussian white noise</option>
+              <option value="walk">Slow drift</option>
+              <option value="burst">Impulse bursts</option>
+              <option value="periodic">Periodic sine</option>
+            </select></label>
             <label>Swing · °<input type="number" id="swing" min="0" max="90" step="1" value="24"></label>
-            <label>Ripple · %<input type="number" id="ripple" min="0" max="95" step="1" value="35"></label>
-            <label>Rate · Hz<input type="number" id="flutterHz" min=".1" max="10" step=".1" value="1.2"></label>
-            <button id="noFlutter">Zero flutter</button>
-            <button id="defaultsRace">Reset settings</button>
+            <label>Ripple · %<input type="number" id="ripple" min="0" max="95" step="1" value="30"></label>
+            <label>Gradient · mT/m<input type="number" id="gradientNoise" min="0" max="40" step="1" value="6"></label>
+            <label><span id="rateLabel">Cutoff · Hz</span><input type="number" id="flutterHz" min=".1" max="10" step=".1" value=".5"></label>
+            <label>Noise seed<input type="number" id="noiseSeed" min="0" max="999999" step="1" value="18"></label>
+            <div class="row">
+              <button id="resample">New seed</button>
+              <button id="noFlutter">Zero noise</button>
+              <button id="defaultsRace">Reset settings</button>
+            </div>
           </div>
+          <p id="noiseHint" aria-live="polite"></p>
           <p id="raceHint"></p>
         </section>
         <section class="raceMain">
@@ -78,6 +91,7 @@
             <label><input type="checkbox" id="raceRays" checked>LiDAR</label>
             <label><input type="checkbox" id="raceForecast" checked>Prediction</label>
             <label id="ghostLabel"><input type="checkbox" id="ghost" checked>Ideal trace</label>
+            <label id="nominalLabel"><input type="checkbox" id="nominalTrace" checked>Nominal trace</label>
             <small>Dashed blue · plan &nbsp; White / violet · nominal / applied B &nbsp; Magenta · MPC</small>
           </div>
           <div id="raceTable"></div>
@@ -89,13 +103,15 @@
           <h2>How to read the comparison</h2>
           <div class="navNotes">
             <article><h3>One clock, one environment</h3><p>Compare planners uses a shared scene, pose, seed, robot and actuation settings. Compare execution reuses one global route. The ideal reference follows its arc length at the requested speed. With DWA or MPC, the ideal robot applies local commands instantly. Magnetic runs integrate six winding currents with inertia and viscous drag. A stopped panel freezes at its final sample.</p>
-            <p>The XY compass shows the nominal field in slate and the applied field in violet, with a shared scale within each dial. The dotted brown reference shows the ideal run at the same time. Use Edit map for obstacle shapes, motion and endpoints. Drag any 3D view to rotate all three. Parameter changes start a new comparison. The Actuation tab supplies the original coil geometry and body.</p></article>
-            <article><h3>Disturb the field</h3><p>At the robot, B′ = g Rz(θ) B, where g = 1 + a sin(2πft) and θ = θ₀ sin(2π · 0.7ft). Ripple is the percent amplitude of g. Swing is the azimuth amplitude in degrees. The disturbance uses a winding gain and an external uniform bias g(Rz − I)B. Thus ∇B′ = g∇B during each 5 ms step. This illustrative perturbation changes both torque and motion.</p>
+            <p>The XY compass shows the nominal field in slate and the applied field in violet, with a shared scale within each dial. The dotted brown reference shows the ideal run at the same time. The dashed green trace in the disturbed view follows nominal magnetic motion. Use Edit map for obstacle shapes, motion and endpoints. Drag any 3D view to rotate all three. Parameter changes start a new comparison. The Actuation tab supplies the original coil geometry and body.</p></article>
+            <article><h3>Disturb the field</h3><p>Every 5 ms, the field at the robot becomes B′ = g Rz(θ) B. Swing scales the azimuth change θ. Ripple scales the fractional change in gain g, with a minimum gain of 0.02. These are standard deviations before clipping for Gaussian and OU noise. Other models use them as amplitude scales.</p>
+            <p>A uniform bias sets the local field direction. A spatial gradient H changes the force directly, including sideways. During each step the field varies with position as g B(r) + b + H(r − r₀), so F = (g ∇B + H)ᵀ m for a permanent dipole. H is symmetric and trace-free. Gradient sets the scale of two independent coefficients in XY or five in XYZ. Set it to zero to isolate swing and ripple.</p>
+            <p>These are synthetic disturbances. A noise seed reproduces the same time series across planners without changing the map. New seed draws a different sequence. Replay uses the recorded samples.</p>
             <p>The mixer uses the selected moment and installed pairs. Drag scales translational and rotational resistance while its feedforward calibration stays fixed. Current limits apply to each winding command. Moment and drag are multipliers relative to Actuation. The imposed field disturbance is external to that limit.</p></article>
             <article><h3>Predict a crossing</h3><p>A* supplies the initial route. DWA scores constant reachable velocities over 0.7 s. MPC optimizes 16 successive velocity commands over 1.6 s with a first-order drag model. Every 100 ms it shifts the previous solution, tests detours and waits, then improves blocks of commands. Only the first command is applied.</p>
             <p>Both use known obstacle motion. <a href="https://github.com/AtsushiSakai/PythonRobotics/blob/master/PathPlanning/TimeBasedPathPlanning/SpaceTimeAStar.py" target="_blank" rel="noopener noreferrer">Space-time A*</a> searches over position and arrival time with wait actions. It schedules axis-aligned steps of 1.6 mm in XY or 2 mm in XYZ at the requested speed, with a final connection to the goal. Magnetic tracking uses the schedule for moving scenes and follows waypoints without a deadline on static maps. Its 60 s horizon and 16,000 expansion budget bound the search. MPC penalizes predicted contact, tracking error and command changes. Translucent obstacles mark future positions at 0.4 s intervals. Predictions are approximate and can fail. See the <a href="https://github.com/AtsushiSakai/PythonRobotics/tree/master/PathTracking/model_predictive_speed_and_steer_control" target="_blank" rel="noopener noreferrer">PythonRobotics MPC example</a> for a vehicle formulation.</p></article>
           </div>
-          <p>Search time covers initial planning in this browser. Search animation replays recorded events with normalized progress. Expansions count graph nodes whose successors were examined, or accepted extensions for RRT variants. PRM construction links are excluded. Offset from ideal compares positions at the same time, including progress delays. RMS error measures distance to the nearest point on the initial path. The current integral sums I² across all six commanded currents over simulated seconds. It has units of A²·s and does not include winding resistance. A dash indicates an inapplicable measurement.</p>
+          <p>Search time covers initial planning in this browser. Search animation replays recorded events with normalized progress. Expansions count graph nodes whose successors were examined, or accepted extensions for RRT variants. PRM construction links are excluded. Offset from ideal compares positions at the same time, including progress delays. Tracking error measures distance to the nearest point on the initial path, independent of timing. The table reports its RMS and peak. The current integral sums I² across all six commanded currents over simulated seconds. It has units of A²·s and does not include winding resistance. A dash indicates an inapplicable measurement.</p>
         </section>
       </div>
       <div class="bench">
@@ -610,7 +626,7 @@ Microrobot.run(({time_s, position_mm}) =&gt; {
       </form>
     </dialog>
     <script src="defaults.js"></script>
-    <script src="physics.js?v=lab2"></script>
+    <script src="physics.js?v=noise1"></script>
     <script src="space.js?v=nav1"></script>
     <script src="mesh.js"></script>
     <script src="body.js?v=lab2"></script>
@@ -621,9 +637,9 @@ Microrobot.run(({time_s, position_mm}) =&gt; {
     <script src="volume.js"></script>
     <script src="planning.js?v=lab2"></script>
     <script src="mpc.js"></script>
-    <script src="tracking.js?v=lab2"></script>
-    <script src="arena.js?v=lab2"></script>
-    <script src="experiments.js"></script>
+    <script src="tracking.js?v=noise1"></script>
+    <script src="arena.js?v=noise1"></script>
+    <script src="experiments.js?v=noise1"></script>
     <script src="navigation.js?v=lab2"></script>
   </body>
 </html>

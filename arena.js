@@ -162,6 +162,7 @@ function createArena(canvas, mini = false) {
     index,
     ranges,
     ghost,
+    nominalTrace,
     trailColor = mint,
   }) {
     volume = !!map.volume;
@@ -348,6 +349,11 @@ function createArena(canvas, mini = false) {
         line(ghost, "#925423", 4);
         c.setLineDash([]);
         dot(c, ...project(ghost.at(-1)).slice(0, 2), 10, "#925423", 4);
+      }
+      if (nominalTrace?.length) {
+        c.setLineDash([12, 6]);
+        line(nominalTrace, "#00796b", 6);
+        c.setLineDash([]);
       }
       if (index) {
         const trace = rows.slice(0, index + 1).map((r) => r.p);

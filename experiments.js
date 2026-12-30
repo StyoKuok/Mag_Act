@@ -4,7 +4,7 @@ function createExperiments(editor) {
     N = NavigationMotion;
   const colors = ["#116e9a", "#00796b", "#ad4b26"];
   const types = ["ideal", "magnetic", "flutter"],
-    names = ["Ideal kinematics", "Nominal field", "Field flutter"];
+    names = ["Ideal kinematics", "Nominal field", "Disturbed field"];
   const ids = [
     "raceSpeed",
     "raceLimit",
@@ -13,9 +13,37 @@ function createExperiments(editor) {
     "swing",
     "ripple",
     "flutterHz",
+    "gradientNoise",
+    "noiseSeed",
     "raceWidth",
   ];
-  const base = [2.5, 2, 1, 1, 24, 35, 1.2, 8];
+  const base = [2.5, 2, 1, 1, 24, 30, 0.5, 6, 18, 8];
+  const noiseInfo = {
+    ou: [
+      "Cutoff · Hz",
+      "Ornstein–Uhlenbeck noise drifts back toward zero. Lower the cutoff for longer pushes in one direction.",
+    ],
+    ripple: [
+      "Base · Hz",
+      "Four waves with random phases, wandering frequencies and changing amplitudes produce irregular ripple.",
+    ],
+    white: [
+      "Fixed · 200 Hz",
+      "Independent Gaussian samples every 5 ms. Inertia and drag smooth most rapid changes.",
+    ],
+    walk: [
+      "Diffusion · s⁻¹",
+      "A random walk accumulates bias and reflects at twice the selected scale. Higher diffusion speeds up the drift.",
+    ],
+    burst: [
+      "Events / s",
+      "Random positive or negative pulses decay with a 0.25 s time constant. Each channel has its own pulse times.",
+    ],
+    periodic: [
+      "Rate · Hz",
+      "Gain and gradient oscillate at the selected frequency. Swing runs at 0.7× that rate. Set Gradient to zero for the original sine model.",
+    ],
+  };
   const hints = {
     custom:
       "Try a new planner or change one physical parameter. Edit map changes the shared scene.",
@@ -33,7 +61,7 @@ function createExperiments(editor) {
     weak: "Increase the moment to see when the current limit stops dominating the motion.",
     drag: "Compare the actual position with the brown reference at the same instant. Try a drag multiplier of one.",
     flutter:
-      "Change swing and ripple separately. Zero flutter should make both magnetic traces coincide.",
+      "Compare the orange trail with the green nominal trace. Try Gradient at 0 and 10 mT/m, then change the noise seed.",
   };
   const cards = colors.map((color, i) => {
     const el = document.createElement("div");
@@ -122,6 +150,7 @@ function createExperiments(editor) {
   $("race3D").onclick = () => camera(true);
   function defaults() {
     ids.forEach((id, i) => ($(id).value = base[i]));
+    $("noiseModel").value = "ou";
     $("raceRemove").value = "";
     $("raceDrive").value = "magnetic";
   }
@@ -170,10 +199,7 @@ function createExperiments(editor) {
     if (key === "weak") $("raceMoment").value = 0.2;
     if (key === "missing") $("raceRemove").value = "X";
     if (key === "drag") $("raceDrag").value = 3;
-    if (key === "flutter") {
-      $("swing").value = 54;
-      $("ripple").value = 60;
-    }
+    if (key === "flutter") $("gradientNoise").value = 10;
     reset();
   }
   function open(example) {
@@ -186,7 +212,9 @@ function createExperiments(editor) {
       byPlanner = true;
       defaults();
       $("challenge").value = "custom";
-      cards.forEach(({ sel }, i) => (sel.value = ["astar", "dijkstra", "star"][i]));
+      cards.forEach(
+        ({ sel }, i) => (sel.value = ["astar", "dijkstra", "star"][i]),
+      );
       choose("Dish");
       reset();
       return;
@@ -213,12 +241,27 @@ function createExperiments(editor) {
     $("commonDrive").hidden = !byPlanner;
     $("ghostLabel").hidden = byPlanner;
     $("passageControl").hidden = map.env !== "Passage";
-    $("perturb").classList.toggle(
-      "inactive",
-      byPlanner && $("raceDrive").value !== "flutter",
-    );
-    for (const id of ["swing", "ripple", "flutterHz", "noFlutter"])
-      $(id).disabled = byPlanner && $("raceDrive").value !== "flutter";
+    $("nominalLabel").hidden = byPlanner;
+    const inactive = byPlanner && $("raceDrive").value !== "flutter";
+    const model = $("noiseModel").value;
+    const [rateLabel, hint] = noiseInfo[model];
+    $("rateLabel").textContent = rateLabel;
+    $("flutterHz").hidden = model === "white";
+    $("noiseHint").hidden = inactive;
+    $("noiseHint").textContent = hint;
+    $("perturb").classList.toggle("inactive", inactive);
+    for (const id of [
+      "swing",
+      "ripple",
+      "gradientNoise",
+      "noiseModel",
+      "noFlutter",
+    ])
+      $(id).disabled = inactive;
+    $("flutterHz").disabled = inactive || model === "white";
+    $("noiseSeed").disabled = $("resample").disabled =
+      inactive || model === "periodic";
+    names[2] = $("noiseModel").selectedOptions[0].textContent;
     $("raceHint").textContent = hints[$("challenge").value];
     for (const [i, c] of cards.entries()) {
       c.sel.hidden = !byPlanner;
@@ -290,15 +333,25 @@ function createExperiments(editor) {
     for (const btn of $("raceMainControls").querySelectorAll("button"))
       btn.disabled = true;
     $("raceCSV").disabled = $("raceJSON").disabled = true;
-    const [speed, limit, moment, drag, swing, ripple, hz] = ids.map((id, i) => {
+    const [
+      speed,
+      limit,
+      moment,
+      drag,
+      swing,
+      ripple,
+      hz,
+      gradientNoise,
+      noiseSeed,
+    ] = ids.map((id, i) => {
       const e = $(id),
         x = clamp(
           Number.isFinite(e.valueAsNumber) ? e.valueAsNumber : base[i],
           +e.min,
           +e.max,
         );
-      e.value = x;
-      return x;
+      e.value = id === "noiseSeed" ? Math.round(x) : x;
+      return e.valueAsNumber;
     });
     settings = {
       ...editor.settings(),
@@ -309,6 +362,9 @@ function createExperiments(editor) {
       swing,
       ripple,
       hz,
+      gradientNoise,
+      noiseSeed,
+      noiseModel: $("noiseModel").value,
       designDrag: sim.linear,
     };
     const device = structuredClone(cfg);
@@ -393,7 +449,13 @@ function createExperiments(editor) {
     reset();
   };
   $("noFlutter").onclick = () => {
-    $("swing").value = $("ripple").value = 0;
+    $("swing").value = $("ripple").value = $("gradientNoise").value = 0;
+    reset();
+  };
+  $("resample").onclick = () => {
+    $("noiseSeed").value =
+      (+$("noiseSeed").value + 1 + Math.floor(Math.random() * 999999)) %
+      1000000;
     reset();
   };
   $("defaultsRace").onclick = () => {
@@ -402,7 +464,13 @@ function createExperiments(editor) {
     if (map.env === "Passage") choose("Passage");
     reset();
   };
-  for (const id of [...ids, "raceMethod", "raceDrive", "raceRemove"])
+  for (const id of [
+    ...ids,
+    "noiseModel",
+    "raceMethod",
+    "raceDrive",
+    "raceRemove",
+  ])
     $(id).onchange = reset;
   $("raceWidth").onchange = () => {
     $("raceWidth").value = clamp(+$("raceWidth").value, 4, 20);
@@ -410,7 +478,13 @@ function createExperiments(editor) {
     editor.resize(+$("raceWidth").value);
     reset();
   };
-  for (const id of ["raceTrees", "raceRays", "raceForecast", "ghost"])
+  for (const id of [
+    "raceTrees",
+    "raceRays",
+    "raceForecast",
+    "ghost",
+    "nominalTrace",
+  ])
     $(id).onchange = () => (dirty = true);
   function seek(i) {
     pause();
@@ -479,13 +553,14 @@ function createExperiments(editor) {
   }
 
   const metrics = [
-    ["Path length", "mm", (m) => m.plan.path.length ? m.plan.length : null],
+    ["Path length", "mm", (m) => (m.plan.path.length ? m.plan.length : null)],
     ["Search time", "ms", (m) => m.plan.ms],
     ["Expanded nodes", "", (m) => m.plan.expanded],
     ["Execution time", "s", (_, r) => r?.t],
     ["Distance traveled", "mm", (_, r) => r?.travelled],
     ["Minimum clearance", "mm", (_, r) => r?.minGap],
     ["Tracking error · RMS", "mm", (_, r) => r?.rms],
+    ["Tracking error · peak", "mm", (_, r) => r?.maxError],
     [
       "Offset from ideal",
       "mm",
@@ -756,6 +831,16 @@ function createExperiments(editor) {
           i && !searching && ghost
             ? ghost.slice(0, Math.min(step, data?.length - 1) + 1)
             : null,
+        nominalTrace:
+          i === 2 &&
+          !byPlanner &&
+          !searching &&
+          $("nominalTrace").checked &&
+          data
+            ? models[1].run?.rows
+                .slice(0, Math.min(step + 1, data.length))
+                .map((row) => row.p)
+            : null,
         trailColor: colors[i],
       });
       card.el.querySelector(".laneStatus").textContent =
@@ -782,6 +867,16 @@ function createExperiments(editor) {
           : m.options.execution === "ideal"
             ? "Speed " + Math.hypot(...r.vel).toFixed(2) + " mm/s"
             : "B azimuth " + azimuth + extra;
+      if (r && !searching) {
+        const offset = document.createElement("div");
+        offset.textContent =
+          "Off path " +
+          r.error.toFixed(2) +
+          " mm · peak " +
+          r.maxError.toFixed(2) +
+          " mm";
+        card.el.querySelector(".laneDial").append(offset);
+      }
       card.el.querySelector("small").textContent = searching
         ? P.methods[m.options.method] +
           " · " +
@@ -815,6 +910,12 @@ function createExperiments(editor) {
         "execution",
         "status",
         "sample_s",
+        "noise_model",
+        "noise_seed",
+        "swing_deg",
+        "ripple_pct",
+        "gradient_mT_per_m",
+        "rate_per_s",
         ...metrics.map(([label, unit]) => label + " " + unit),
       ],
     ];
@@ -825,6 +926,16 @@ function createExperiments(editor) {
         m.options.execution,
         outcome(m),
         r?.t,
+        ...(m.options.execution === "flutter"
+          ? [
+              settings.noiseModel,
+              settings.noiseModel === "periodic" ? "" : settings.noiseSeed,
+              settings.swing,
+              settings.ripple,
+              settings.gradientNoise,
+              settings.noiseModel === "white" ? "" : settings.hz,
+            ]
+          : ["", "", "", "", "", ""]),
         ...metrics.map(([, , get]) => get(m, r)),
       ]);
     }
@@ -837,7 +948,7 @@ function createExperiments(editor) {
       cursor_s: step * N.dt,
       device: models[0].device,
       units:
-        "Map mm, time s, velocity mm/s, B tesla, force N, winding currents A, squared current integral A² s, phase radians",
+        "Map mm, time s, velocity mm/s, B tesla, force N, winding currents A, squared current integral A² s, phase radians, swing degrees, ripple percent, gradientNoise mT/m, hz per second, disturbance angle radians, gradient T/m (row-major), origin m, bias tesla",
       trials: models.map((m) => ({
         options: m.options,
         plan: m.plan,

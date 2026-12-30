@@ -6,17 +6,97 @@ const NavigationMotion = (() => {
   const MPC =
     typeof module === "undefined" ? PredictiveControl : require("./mpc.js");
   const dt = 0.005;
-  // Rotate the nominal field around lab Z and vary its strength. A uniform
-  // supplementary field realizes the angular change at the robot's pose.
-  function flutter(B, t, o) {
-    const phase = 2 * Math.PI * o.hz * t;
-    const gain = 1 + o.ripple * 0.01 * Math.sin(phase);
-    const angle = ((o.swing * Math.PI) / 180) * Math.sin(phase * 0.7);
+  // Each trial owns its stochastic processes. Playback only reads saved samples.
+  // Use separate streams for azimuth, gain and each independent gradient term.
+  function processFor(model, seed, rate, channel) {
+    const rng = P.random((seed ^ Math.imul(channel + 1, 0x9e3779b9)) >>> 0);
+    const normal = () =>
+      Math.sqrt(-2 * Math.log(1 - rng())) * Math.cos(2 * Math.PI * rng());
+    const rho = Math.exp(-2 * Math.PI * rate * dt);
+    const sigma = Math.sqrt(1 - rho * rho);
+    let x = 0;
+    switch (model) {
+      case "periodic":
+        return (t) =>
+          Math.sin(2 * Math.PI * rate * t * (channel === 0 ? 0.7 : 1));
+      case "white":
+        return normal;
+      case "ou":
+        x = normal();
+        return () => (x = rho * x + sigma * normal());
+      case "walk":
+        return () => {
+          x += normal() * Math.sqrt(rate * dt);
+          while (Math.abs(x) > 2) x = Math.sign(x) * 4 - x;
+          return x;
+        };
+      case "burst": {
+        const prob = -Math.expm1(-rate * dt),
+          decay = Math.exp(-dt / 0.25);
+        return () => {
+          x *= decay;
+          if (rng() < prob) x += (rng() < 0.5 ? -1 : 1) * (0.75 + 1.25 * rng());
+          return x;
+        };
+      }
+      case "ripple": {
+        // Random carrier phases and slowly wandering frequencies and envelopes.
+        const waves = Array.from({ length: 4 }, (_, i) => ({
+          phase: rng() * 2 * Math.PI,
+          freq: rate * (0.35 + 0.55 * i + 0.25 * rng()),
+          offset: normal(),
+          amp: normal(),
+        }));
+        const a = Math.exp(-rate * dt),
+          b = Math.sqrt(1 - a * a);
+        return () => {
+          let sum = 0;
+          for (const w of waves) {
+            w.offset = a * w.offset + b * normal();
+            w.amp = a * w.amp + b * normal();
+            w.phase +=
+              2 * Math.PI * dt * w.freq * (1 + 0.3 * Math.tanh(w.offset));
+            sum += (1 + 0.5 * Math.tanh(w.amp)) * Math.sin(w.phase);
+          }
+          return sum / Math.sqrt(2);
+        };
+      }
+      default:
+        throw Error("Unknown field noise model");
+    }
+  }
+  function createNoise(o, volume) {
+    const model = o.noiseModel ?? "periodic",
+      seed = o.noiseSeed ?? 17,
+      rate = o.hz ?? 1;
+    const channels = Array.from({ length: volume ? 7 : 4 }, (_, i) =>
+      processFor(model, seed, rate, i),
+    );
+    return (t) => channels.map((sample) => sample(t));
+  }
+  // A uniform bias sets the local azimuth. An independent first-order field
+  // adds a symmetric, trace-free Jacobian, anchored at the start of each step.
+  function flutter(
+    B,
+    t,
+    o,
+    values = createNoise(o, false)(t),
+    origin = [0, 0, 0],
+  ) {
+    const [direction, strength, u, v, w = 0, h = 0, d = 0] = values;
+    const gain = Math.max(0.02, 1 + 0.01 * o.ripple * strength);
+    const angle = ((o.swing * Math.PI) / 180) * direction;
+    const scale = (o.gradientNoise ?? 0) * 0.001;
+    const gradient = [u - d / 2, v, w, v, -u - d / 2, h, w, h, d].map(
+      (x) => x * scale,
+    );
     const c = Math.cos(angle) - 1,
       s = Math.sin(angle);
     return {
       gain,
       angle,
+      gradient,
+      origin,
       bias: [gain * (c * B[0] - s * B[1]), gain * (s * B[0] + c * B[1]), 0],
     };
   }
@@ -119,6 +199,11 @@ const NavigationMotion = (() => {
     const scheduled =
       method === "timed" && (ideal || map.obs.some((o) => o.travel));
     const original = route;
+    const noise =
+      options.execution === "flutter"
+        ? createNoise(options, !!map.volume)
+        : null;
+    let maxError = 0;
     let prediction = null,
       disturbance,
       effort = 0,
@@ -263,12 +348,13 @@ const NavigationMotion = (() => {
         ? { B: [0, 0, 0], F: p.map(() => 0), tau: 0 }
         : sim.observe(s, amps);
       disturbance =
-        options.execution === "flutter"
-          ? flutter(nominal.B, t, options)
+        noise && !status
+          ? flutter(nominal.B, t, options, noise(t), [s.x, s.y, s.z])
           : undefined;
       const a = disturbance ? sim.observe(s, amps, disturbance) : nominal;
       const error = crossTrack(p, original);
       squared += error * error;
+      maxError = Math.max(maxError, error);
       peak = Math.max(peak, ...amps.map(Math.abs));
       if (![...a.B, ...a.F, ...p, ...vel, ...amps].every(Number.isFinite))
         throw Error("Non-finite response. Check the magnetic configuration.");
@@ -294,6 +380,7 @@ const NavigationMotion = (() => {
         peak,
         effort,
         error,
+        maxError,
         rms: Math.sqrt(squared / (rows.length + 1)),
         updates,
         planningMs,
@@ -377,6 +464,6 @@ const NavigationMotion = (() => {
       },
     };
   }
-  return { begin, inspect, dt, allocate, crossTrack, flutter };
+  return { begin, inspect, dt, allocate, crossTrack, flutter, createNoise };
 })();
 if (typeof module !== "undefined") module.exports = NavigationMotion;
